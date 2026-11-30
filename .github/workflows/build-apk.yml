@@ -12,13 +12,18 @@ concurrency:
   group: build-apk-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Pinned: the gate (flutter analyze treats deprecations as errors) is only reproducible on the Flutter it was written for.
+  FLUTTER_VERSION: "3.44.1"
+  EXPECTED_SHA256: fe0c6d5d043b1b9bbe51440ad3672015397957268795f7079ec80e1194d38b82
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      STOREPASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
     steps:
@@ -31,6 +36,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -38,52 +44,38 @@ jobs:
         run: flutter --version
 
       - name: Dependencies
-        run: flutter pub get
+        run: flutter pub get || { echo "::error::flutter pub get failed (see the log above)"; exit 1; }
 
-      - name: Gate (UI audit, analyze, tests)
-        run: bash tool/check.sh
+      - name: "Gate 1: UI audit, analyze, tests"
+        run: bash tool/check.sh || { echo "::error::The repo gate (tool/check.sh) failed. Fix the failing step shown above; nothing was built."; exit 1; }
 
       - name: Require signing secrets
         run: |
-          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+          for v in KEYSTORE_BASE64 STOREPASS KEY_PASSWORD KEY_ALIAS; do
             if [ -z "${!v}" ]; then
-              echo "::error::Missing repository secret for $v. A production APK must be signed with your own key."
+              echo "::error::Missing repository secret for $v (ANDROID_KEYSTORE_BASE64 / _PASSWORD, ANDROID_KEY_PASSWORD, ANDROID_KEY_ALIAS). A production APK must be signed with the original key."
               exit 1
             fi
           done
 
       - name: Create release keystore
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks || { echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64"; exit 1; }
           printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n' \
-            "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+            "$STOREPASS" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+
+      - name: Verify keystore identity (before building)
+        run: bash tool/verify_keystore.sh android/app/upload-keystore.jks "$KEY_ALIAS"
 
       - name: Build release APKs
-        run: >
-          flutter build apk --release --split-per-abi
-          --obfuscate --split-debug-info=build/symbols
-          --build-number=$((101 + ${{ github.run_number }}))
-
-      - name: Verify the APKs (signed with your key, no internet permission)
         run: |
-          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
-          for f in build/app/outputs/flutter-apk/*-release.apk; do
-            echo "== $f"
-            "$APKSIGNER" verify --print-certs "$f" | tee /tmp/certs.txt
-            if ! grep -qi "fe0c6d5d043b1b9bbe51440ad3672015397957268795f7079ec80e1194d38b82" /tmp/certs.txt; then
-              echo "::error::$f is not signed with the original release identity; it would not update the installed app"
-              exit 1
-            fi
-            if grep -qi "Android Debug" /tmp/certs.txt; then
-              echo "::error::$f is signed with the debug key"
-              exit 1
-            fi
-            if "$AAPT2" dump permissions "$f" | grep -q "android.permission.INTERNET"; then
-              echo "::error::$f requests the INTERNET permission"
-              exit 1
-            fi
-          done
+          flutter build apk --release --split-per-abi \
+            --obfuscate --split-debug-info=build/symbols \
+            --build-number=$((101 + ${{ github.run_number }})) \
+            || { echo "::error::flutter build apk failed (see the Gradle output above)"; exit 1; }
+
+      - name: Verify the APKs (original certificate, not debug, no INTERNET permission)
+        run: bash tool/verify_apk.sh build/app/outputs/flutter-apk/*-release.apk
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
@@ -98,6 +90,7 @@ jobs:
         with:
           name: tictactoe-symbols
           path: build/symbols
+          if-no-files-found: error
           retention-days: 30
 
       - name: Remove signing material

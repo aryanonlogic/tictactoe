@@ -1,0 +1,46 @@
+# Codemagic: production release APKs, same output and checks as .github/workflows/build-apk.yml.
+# Setup (once, in the Codemagic UI) is documented in context.md > "Codemagic setup".
+workflows:
+  android-release:
+    name: Android production release
+    instance_type: linux_x2
+    max_build_duration: 60
+    environment:
+      flutter: 3.44.1
+      java: 17
+      android_signing:
+        - release_keystore # Codemagic Settings > Code signing identities > Android keystores, reference name "release_keystore"
+      vars:
+        EXPECTED_SHA256: fe0c6d5d043b1b9bbe51440ad3672015397957268795f7079ec80e1194d38b82
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+    scripts:
+      - name: Flutter version
+        script: flutter --version
+      - name: Dependencies
+        script: flutter pub get
+      - name: "Gate: UI audit, analyze, tests"
+        script: bash tool/check.sh
+      - name: Release signing config from the Codemagic keystore
+        script: |
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' \
+            "$CM_KEYSTORE_PASSWORD" "$CM_KEY_PASSWORD" "$CM_KEY_ALIAS" "$CM_KEYSTORE_PATH" > android/key.properties
+      - name: Verify keystore identity (before building)
+        script: STOREPASS="$CM_KEYSTORE_PASSWORD" bash tool/verify_keystore.sh "$CM_KEYSTORE_PATH" "$CM_KEY_ALIAS"
+      - name: Build release APKs
+        script: |
+          flutter build apk --release --split-per-abi \
+            --obfuscate --split-debug-info=build/symbols \
+            --build-number=$((101 + PROJECT_BUILD_NUMBER))
+      - name: Verify the APKs (original certificate, not debug, no INTERNET permission)
+        script: bash tool/verify_apk.sh build/app/outputs/flutter-apk/*-release.apk
+      - name: Remove signing material
+        script: rm -f android/key.properties
+    artifacts:
+      - build/app/outputs/flutter-apk/*-release.apk
+      - build/symbols/**
