@@ -7,7 +7,8 @@ import 'package:tictactoe/vault/vault_controller.dart';
 
 const MethodChannel _ch = MethodChannel('com.lucenq.tictactoe/native');
 
-Map<String, Object?> _item(String c, {required bool video, String? folder}) => <String, Object?>{
+Map<String, Object?> _item(String c, {required bool video, String? folder}) =>
+    <String, Object?>{
       'id': c * 32,
       'name': '$c.file',
       'mime': video ? 'video/mp4' : 'image/jpeg',
@@ -46,7 +47,8 @@ void main() {
     index = null;
     saved = null;
     importResult = <Object?>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_ch, (call) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_ch, (call) async {
       switch (call.method) {
         case 'loadIndex':
           return index;
@@ -59,7 +61,8 @@ void main() {
         case 'restore':
           {
             restoreCalls++;
-            final items = (call.arguments as Map<Object?, Object?>)['items'] as List<Object?>;
+            final items = (call.arguments as Map<Object?, Object?>)['items']
+                as List<Object?>;
             return items
                 .map((m) => (m as Map<Object?, Object?>)['id'])
                 .where((id) => !restoreFail.contains(id))
@@ -74,7 +77,8 @@ void main() {
   test('an empty vault gets the two default folders', () async {
     final v = VaultController();
     await v.unlock();
-    expect(v.folders.map((f) => f.id).toList(), <String>[kPicturesFolder, kVideosFolder]);
+    expect(v.folders.map((f) => f.id).toList(),
+        <String>[kPicturesFolder, kVideosFolder]);
     expect(saved, isNotNull);
   });
 
@@ -103,7 +107,9 @@ void main() {
     expect(v.byId('e' * 32)!.folder, f.id);
   });
 
-  test('built-in folders are protected; deleting a custom folder files its items back by type', () async {
+  test(
+      'built-in folders are protected; deleting a custom folder files its items back by type',
+      () async {
     final v = VaultController();
     await v.unlock();
     await v.deleteFolder(kPicturesFolder, deleteFiles: true);
@@ -122,7 +128,10 @@ void main() {
     index = jsonEncode(<String, Object?>{
       'v': 1,
       'folders': <Object?>[],
-      'items': <Object?>[for (var i = 0; i < 20; i++) _item(String.fromCharCode(97 + i), video: i.isOdd)],
+      'items': <Object?>[
+        for (var i = 0; i < 20; i++)
+          _item(String.fromCharCode(97 + i), video: i.isOdd)
+      ],
     });
     final v = VaultController();
     await v.unlock();
@@ -137,7 +146,11 @@ void main() {
     index = jsonEncode(<String, Object?>{
       'v': 1,
       'folders': <Object?>[],
-      'items': <Object?>[_item('a', video: false), _item('b', video: false), _item('c', video: true)],
+      'items': <Object?>[
+        _item('a', video: false),
+        _item('b', video: false),
+        _item('c', video: true)
+      ],
     });
     restoreFail = <String>{'a' * 32};
     final v = VaultController();

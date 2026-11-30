@@ -17,6 +17,11 @@ D=android/app/src
 java -Xmx900m -cp "$KC" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
   -cp "$STD:$LIBS/junit-4.13.2.jar:$LIBS/hamcrest-core-1.3.jar" -d /tmp/ttt-kt-out \
   $D/main/kotlin/com/lucenq/tictactoe/Crypto.kt $D/main/kotlin/com/lucenq/tictactoe/Store.kt \
-  $D/main/kotlin/com/lucenq/tictactoe/Backup.kt $D/test/kotlin/com/lucenq/tictactoe/VaultCoreTest.kt
+  $D/main/kotlin/com/lucenq/tictactoe/Backup.kt $D/main/kotlin/com/lucenq/tictactoe/Transfer.kt \
+  $D/test/kotlin/com/lucenq/tictactoe/VaultCoreTest.kt $D/test/kotlin/com/lucenq/tictactoe/LegacyBackupWriter.kt \
+  $D/test/kotlin/com/lucenq/tictactoe/TransferTest.kt $D/test/kotlin/com/lucenq/tictactoe/ScaleTest.kt
 java -Xmx700m -cp "/tmp/ttt-kt-out:$STD:$LIBS/junit-4.13.2.jar:$LIBS/hamcrest-core-1.3.jar" \
-  org.junit.runner.JUnitCore com.lucenq.tictactoe.VaultCoreTest
+  org.junit.runner.JUnitCore com.lucenq.tictactoe.VaultCoreTest com.lucenq.tictactoe.TransferTest
+# 9 GB through export + import in a JVM with a 64 MB heap: proves constant memory
+java -Xmx64m -cp "/tmp/ttt-kt-out:$STD:$LIBS/junit-4.13.2.jar:$LIBS/hamcrest-core-1.3.jar" \
+  org.junit.runner.JUnitCore com.lucenq.tictactoe.ScaleTest

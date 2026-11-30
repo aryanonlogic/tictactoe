@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../native.dart';
 import 'models.dart';
+import 'transfer.dart';
 
 /// Progress of the background restore-to-gallery job.
 class RestoreProgress {
@@ -603,21 +604,6 @@ class VaultController extends ChangeNotifier {
   }
 
   // ---------- backup ----------
-  Future<void> exportBackup(String uri, String pass) {
-    return _withBusy('Exporting backup…', () async {
-      await _ensureLoaded();
-      await Native.backupExport(
-          uri,
-          pass,
-          jsonEncode(<String, dynamic>{
-            'v': 2,
-            'folders': folders.map((e) => e.toJson()).toList(),
-            'items': items.map((e) => e.toJson()).toList(),
-          }),
-          items.map((e) => e.id).toList());
-    });
-  }
-
   /// Merges a backup into this vault. Every imported file is re-verified against the hash recorded in the backup index.
   Future<({int imported, int skipped, int failed})> importBackup(
       String uri, String pass) {
@@ -670,6 +656,68 @@ class VaultController extends ChangeNotifier {
       _scrubIfLocked();
       return (imported: imported, skipped: r.skipped.length, failed: failed);
     });
+  }
+
+  /// Adds the files a finished native import wrote (vault ids in [results]) to the index, with the planned names and
+  /// folders; replaced files are removed. Original timestamps are kept. Returns (imported, replaced).
+  Future<({int imported, int replaced})> applyTransferImport(BackupManifest m,
+      ImportPlan plan, List<Map<dynamic, dynamic>> results) async {
+    await _ensureLoaded();
+    for (final e in plan.newFolders.entries) {
+      if (folderById(e.key) == null) {
+        folders.add(VaultFolder(
+            id: e.key,
+            name: e.value,
+            created: DateTime.now().millisecondsSinceEpoch));
+      }
+    }
+    var imported = 0;
+    final toDelete = <String>[];
+    final byId = {for (final b in m.items) b.id: b};
+    for (final r in results) {
+      final b = byId[r['mid']];
+      final vid = r['id'] as String;
+      if (b == null ||
+          byId[r['mid']] == null ||
+          !plan.ids.contains(b.id) ||
+          this.byId(vid) != null) {
+        continue;
+      }
+      final folder = plan.folderOf[b.id]!;
+      if (folderById(folder) == null) {
+        if (isBuiltinFolder(folder)) {
+          folders.add(VaultFolder(
+              id: folder,
+              name: folder == kFilesFolder
+                  ? 'Files'
+                  : (folder == kVideosFolder ? 'Videos' : 'Pictures'),
+              created: 0));
+        } else {
+          folders.add(VaultFolder(id: folder, name: folder, created: 0));
+        }
+      }
+      final old = plan.replaces[b.id];
+      if (old != null) {
+        items.removeWhere((e) => e.id == old);
+        toDelete.add(old);
+      }
+      items.add(VaultItem(
+        id: vid,
+        name: plan.names[b.id] ?? b.name,
+        mime: b.mime,
+        isVideo: b.video,
+        size: (r['size'] as num).toInt(),
+        hash: (r['hash'] as String?) ?? b.hash,
+        added: b.added,
+        folder: folder,
+        durMs: b.dur,
+      ));
+      imported++;
+    }
+    await _save();
+    if (toDelete.isNotEmpty) await Native.deleteBlobs(toDelete);
+    notifyListeners();
+    return (imported: imported, replaced: toDelete.length);
   }
 
   Future<void> wipe() {

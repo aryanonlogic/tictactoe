@@ -10,8 +10,11 @@ void main() {
   setUp(() {
     fired = 0;
     haptics = <String>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (c) async {
-      if (c.method == 'HapticFeedback.vibrate') haptics.add(c.arguments as String);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (c) async {
+      if (c.method == 'HapticFeedback.vibrate') {
+        haptics.add(c.arguments as String);
+      }
       return null;
     });
   });
@@ -24,7 +27,10 @@ void main() {
           width: 200,
           height: 200,
           child: Stack(children: [
-            Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTapBelow ?? () {})),
+            Positioned.fill(
+                child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTapBelow ?? () {})),
             Positioned.fill(child: SecretHold(onComplete: () => fired++)),
           ]),
         ),
@@ -56,7 +62,8 @@ void main() {
     expect(haptics, isEmpty);
   });
 
-  testWidgets('moving beyond the slop disarms it, small jitter does not', (t) async {
+  testWidgets('moving beyond the slop disarms it, small jitter does not',
+      (t) async {
     await pumpHold(t);
     var g = await t.startGesture(const Offset(400, 300));
     await g.moveBy(const Offset(6, 6));
@@ -92,7 +99,9 @@ void main() {
     await b.up();
   });
 
-  testWidgets('does not conflict with taps: a quick tap still reaches the widget below and never fires', (t) async {
+  testWidgets(
+      'does not conflict with taps: a quick tap still reaches the widget below and never fires',
+      (t) async {
     var taps = 0;
     await pumpHold(t, onTapBelow: () => taps++);
     await t.tapAt(const Offset(400, 300));

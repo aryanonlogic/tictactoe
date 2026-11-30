@@ -104,6 +104,18 @@ class VaultSession with WidgetsBindingObserver {
     Timer(const Duration(seconds: 20), () => Native.endShare());
   }
 
+  bool _transferring = false;
+  bool _background = false;
+
+  /// An export / import runs in a foreground service: keep the vault open while the app is in the background, and lock
+  /// as soon as it finishes if the user has not come back.
+  void beginTransfer() => _transferring = true;
+
+  void endTransfer() {
+    _transferring = false;
+    if (_background && unlocked) lock();
+  }
+
   /// Panic lock: wipe everything now and go back to the game.
   void panic() {
     if (unlocked) lock();
@@ -130,6 +142,7 @@ class VaultSession with WidgetsBindingObserver {
     _timer?.cancel();
     _shareTimer?.cancel();
     _sharing = false;
+    _transferring = false;
     _pausedAt = null;
     lastAuth = null;
     vault.lock();
@@ -142,12 +155,13 @@ class VaultSession with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
+      _background = true;
       if (!unlocked) return;
       final now = DateTime.now();
       // drop every decrypted image from memory the moment we leave the foreground
       ThumbCache.clear();
       PhotoCache.clear();
-      if (_sharing) {
+      if (_sharing || _transferring) {
         _pausedAt = null;
         return;
       }
@@ -168,6 +182,7 @@ class VaultSession with WidgetsBindingObserver {
         });
       }
     } else if (state == AppLifecycleState.resumed) {
+      _background = false;
       _endShare();
       _timer?.cancel();
       final p = _pausedAt;

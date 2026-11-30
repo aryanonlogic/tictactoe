@@ -39,6 +39,64 @@ class PdfDoc {
   final int pages;
 }
 
+/// Live state of a running (or just finished) export / import, polled from the foreground service.
+class TransferStatus {
+  const TransferStatus({
+    this.phase = 'idle',
+    this.bytes = 0,
+    this.total = 0,
+    this.part = 0,
+    this.parts = 0,
+    this.file = '',
+    this.code = '',
+    this.etaSec = 0,
+    this.elapsedSec = 0,
+    this.verified = false,
+    this.kind = '',
+    this.result = const <String, dynamic>{},
+  });
+
+  /// idle | export | verify | import | done | error | cancelled | paused
+  final String phase;
+  final int bytes;
+  final int total;
+  final int part;
+  final int parts;
+  final String file;
+  final String code;
+  final int etaSec;
+  final int elapsedSec;
+  final bool verified;
+  final String kind;
+  final Map<String, dynamic> result;
+
+  bool get running =>
+      phase == 'export' || phase == 'verify' || phase == 'import';
+  bool get finished =>
+      phase == 'done' ||
+      phase == 'error' ||
+      phase == 'cancelled' ||
+      phase == 'paused';
+  double get fraction => total <= 0 ? 0 : (bytes / total).clamp(0.0, 1.0);
+
+  factory TransferStatus.fromMap(Map<String, dynamic> m) => TransferStatus(
+        phase: (m['phase'] as String?) ?? 'idle',
+        bytes: (m['bytes'] as num?)?.toInt() ?? 0,
+        total: (m['total'] as num?)?.toInt() ?? 0,
+        part: (m['part'] as num?)?.toInt() ?? 0,
+        parts: (m['parts'] as num?)?.toInt() ?? 0,
+        file: (m['file'] as String?) ?? '',
+        code: (m['code'] as String?) ?? '',
+        etaSec: (m['etaSec'] as num?)?.toInt() ?? 0,
+        elapsedSec: (m['elapsedSec'] as num?)?.toInt() ?? 0,
+        verified: m['verified'] == true,
+        kind: (m['kind'] as String?) ?? '',
+        result: m['result'] is Map
+            ? Map<String, dynamic>.from(m['result'] as Map)
+            : const <String, dynamic>{},
+      );
+}
+
 class BackupImportResult {
   const BackupImportResult(this.indexJson, this.hashes, this.skipped);
   final String indexJson;
@@ -222,15 +280,66 @@ class Native {
   static Future<void> finishMigration() =>
       _ch.invokeMethod<void>('finishMigration');
 
-  // ---- encrypted backup ----
-  static Future<String?> backupPick(String mode) =>
-      _ch.invokeMethod<String>('backupPick', {'mode': mode});
+  // ---- vault export / import (multi-part, foreground service) ----
+  static Future<String?> transferPickTree() =>
+      _ch.invokeMethod<String>('transferPickTree');
 
-  static Future<void> backupExport(
-          String uri, String pass, String index, List<String> ids) =>
-      _ch.invokeMethod<void>('backupExport',
-          {'uri': uri, 'pass': pass, 'index': index, 'ids': ids});
+  static Future<List<String>> transferPickFiles() async =>
+      (await _ch.invokeListMethod<String>('transferPickFiles')) ?? <String>[];
 
+  static Future<Map<String, dynamic>> transferScan(
+          {String? tree, List<String>? files}) async =>
+      Map<String, dynamic>.from((await _ch.invokeMapMethod<String, dynamic>(
+              'transferScan', {'tree': tree, 'files': files})) ??
+          <String, dynamic>{});
+
+  static Future<Map<String, dynamic>> transferOpen(
+          List<String> parts, String pass) async =>
+      Map<String, dynamic>.from((await _ch.invokeMapMethod<String, dynamic>(
+              'transferOpen', {'parts': parts, 'pass': pass})) ??
+          <String, dynamic>{});
+
+  static Future<Map<String, dynamic>> exportInfo() async =>
+      Map<String, dynamic>.from(
+          (await _ch.invokeMapMethod<String, dynamic>('exportInfo')) ??
+              <String, dynamic>{});
+
+  static Future<void> exportDiscard() =>
+      _ch.invokeMethod<void>('exportDiscard');
+
+  static Future<void> exportStart({
+    required String tree,
+    required String pass,
+    required List<Map<String, Object?>> folders,
+    required List<Map<String, Object?>> items,
+    required bool resume,
+  }) =>
+      _ch.invokeMethod<void>('exportStart', {
+        'tree': tree,
+        'pass': pass,
+        'folders': folders,
+        'items': items,
+        'resume': resume
+      });
+
+  static Future<void> importStart(
+          List<String> parts, String pass, List<String> ids) =>
+      _ch.invokeMethod<void>(
+          'importStart', {'parts': parts, 'pass': pass, 'ids': ids});
+
+  static Future<TransferStatus> transferStatus() async =>
+      TransferStatus.fromMap(
+          (await _ch.invokeMapMethod<String, dynamic>('transferStatus')) ??
+              <String, dynamic>{});
+
+  static Future<void> transferCancel() =>
+      _ch.invokeMethod<void>('transferCancel');
+  static Future<void> transferFinish() =>
+      _ch.invokeMethod<void>('transferFinish');
+  static Future<void> transferReset() =>
+      _ch.invokeMethod<void>('transferReset');
+
+  /// Old single-file backups (made by the previous version) still import through this.
   static Future<BackupImportResult> backupImport(
       String uri, String pass) async {
     final m = await _ch.invokeMapMethod<String, dynamic>(

@@ -11,6 +11,7 @@ import '../ui.dart';
 import 'busy_overlay.dart';
 import 'duplicates_screen.dart';
 import 'pin_screen.dart';
+import 'transfer_screens.dart';
 import 'vault_flow.dart';
 import 'widgets.dart';
 
@@ -162,116 +163,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (done == true && mounted) {
       setState(() => _hasDecoy = true);
       snack(context, 'Decoy vault ready');
-    }
-  }
-
-  Future<String?> _passphrase({required bool confirm}) async {
-    final a = TextEditingController();
-    final b = TextEditingController();
-    String? err;
-    final r = await showGlassDialog<String>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, set) => AlertDialog(
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(Rad.lg)),
-          title: Text(confirm ? 'Backup passphrase' : 'Enter passphrase',
-              style: Ty.headline),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (confirm)
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: Sp.x12),
-                    child: Text(
-                        'There is no recovery. Without this passphrase the backup can’t be opened.',
-                        style: Ty.footnote),
-                  ),
-                TextField(
-                    controller: a,
-                    obscureText: true,
-                    autofocus: true,
-                    decoration: const InputDecoration(hintText: 'Passphrase')),
-                if (confirm) ...[
-                  const SizedBox(height: Sp.x8),
-                  TextField(
-                      controller: b,
-                      obscureText: true,
-                      decoration:
-                          const InputDecoration(hintText: 'Repeat passphrase')),
-                ],
-                if (err != null)
-                  Padding(
-                      padding: const EdgeInsets.only(top: Sp.x8),
-                      child: Text(err!, style: Ty.footnote)),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel')),
-            TextButton(
-              onPressed: () {
-                if (confirm && a.text.length < 8) {
-                  set(() => err = 'Use at least 8 characters');
-                } else if (confirm && a.text != b.text) {
-                  set(() => err = 'Passphrases don’t match');
-                } else if (a.text.isEmpty) {
-                  set(() => err = 'Enter the passphrase');
-                } else {
-                  Navigator.pop(ctx, a.text);
-                }
-              },
-              child: const Text('Continue',
-                  style: TextStyle(fontWeight: FontWeight.w700)),
-            ),
-          ],
-        ),
-      ),
-    );
-    a.dispose();
-    b.dispose();
-    return r;
-  }
-
-  Future<void> _export() async {
-    final pass = await _passphrase(confirm: true);
-    if (pass == null || !mounted) return;
-    final uri = await session.external(() => Native.backupPick('export'));
-    if (uri == null || !mounted) return;
-    try {
-      await session.external(() => session.vault.exportBackup(uri, pass));
-      if (mounted) snack(context, 'Backup saved');
-    } catch (e) {
-      if (mounted) snack(context, 'Backup failed. Nothing was changed.');
-    }
-  }
-
-  Future<void> _import() async {
-    final uri = await session.external(() => Native.backupPick('import'));
-    if (uri == null || !mounted) return;
-    final pass = await _passphrase(confirm: false);
-    if (pass == null || !mounted) return;
-    try {
-      final r =
-          await session.external(() => session.vault.importBackup(uri, pass));
-      if (!mounted) return;
-      snack(
-        context,
-        r.failed > 0
-            ? 'Restored ${r.imported}. ${r.failed} failed verification and were discarded.'
-            : 'Restored ${r.imported} verified${r.skipped > 0 ? ' · ${r.skipped} already here' : ''}',
-      );
-    } catch (e) {
-      if (mounted) {
-        snack(
-            context,
-            e.toString().contains('TAMPER')
-                ? 'Wrong passphrase, or the backup is damaged'
-                : 'Couldn’t read that backup');
-      }
     }
   }
 
@@ -432,18 +323,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               onTap: _restoreAll,
                             ),
                           ]),
-                          const SectionLabel('Backup'),
+                          const SectionLabel('Move to a new phone'),
                           _group([
                             RowTile(
-                                icon: Icons.file_upload_outlined,
-                                title: 'Export Backup',
-                                subtitle: 'One encrypted .vault file',
-                                onTap: _export),
+                              icon: Icons.file_upload_outlined,
+                              title: 'Export Vault',
+                              subtitle:
+                                  'Encrypted parts of up to 1 GB, verified',
+                              onTap: () => Navigator.of(context)
+                                  .push(fadeRoute<void>(const ExportScreen())),
+                            ),
                             RowTile(
-                                icon: Icons.file_download_outlined,
-                                title: 'Import Backup',
-                                subtitle: 'Verified after import',
-                                onTap: _import),
+                              icon: Icons.file_download_outlined,
+                              title: 'Import Vault',
+                              subtitle:
+                                  'From exported parts or an old backup file',
+                              onTap: () => Navigator.of(context)
+                                  .push(fadeRoute<void>(const ImportScreen())),
+                            ),
                           ]),
                           const SectionLabel('Other'),
                           _group([

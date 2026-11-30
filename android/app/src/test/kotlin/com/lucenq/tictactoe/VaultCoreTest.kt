@@ -323,7 +323,7 @@ class VaultCoreTest {
         val plains = ids.map { data(70_000 + it.hashCode() % 50) }
         ids.forEachIndexed { i, id -> src.importStream(sm, ByteArrayInputStream(plains[i]), id) }
         val out = ByteArrayOutputStream()
-        Backup.write(out, "correct horse", src, sm, "{\"index\":1}", ids)
+        LegacyBackupWriter.write(out, "correct horse", src, sm, "{\"index\":1}", ids)
         val bytes = out.toByteArray()
 
         val dst = Profile(tmp.newFolder("dst"), w)

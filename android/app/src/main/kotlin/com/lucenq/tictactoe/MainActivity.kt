@@ -144,7 +144,7 @@ class MainActivity : FlutterActivity() {
                 val r = block()
                 ui.post { result.success(r) }
             } catch (e: Throwable) {
-                val code = if (e is TamperException) "TAMPER" else "ERR"
+                val code = if (e is TransferException) e.code else if (e is TamperException) "TAMPER" else "ERR"
                 ui.post { result.error(code, e.message ?: e.javaClass.simpleName, null) }
             }
         }
@@ -180,7 +180,7 @@ class MainActivity : FlutterActivity() {
             "saveSettings" -> bg(result) { Vaults.writeSettings(call.argument<String>("json")!!); true }
             "loadIndex" -> bg(result) { Vaults.profile.readIndex(Vaults.key()) }
             "saveIndex" -> bg(result) { Vaults.profile.writeIndex(Vaults.key(), call.argument<String>("json")!!); true }
-            "cleanupOrphans" -> bg(result) { Vaults.profile.sweep(call.argument<List<String>>("ids")!!.toSet()); true }
+            "cleanupOrphans" -> bg(result) { Vaults.profile.sweep(call.argument<List<String>>("ids")!!.toSet() + TransferJob.protectedIds()); true }
             "deleteBlobs" -> bg(result) { call.argument<List<String>>("ids")!!.forEach { Vaults.profile.deleteBlob(it) }; true }
             "wipeAll" -> bg(result) { Vaults.profile.wipeFiles(); true }
             "getThumb" -> bg(result) {
@@ -222,20 +222,59 @@ class MainActivity : FlutterActivity() {
             "legacyIndex" -> bg(result) { Vaults.legacyIndex() }
             "migrateBlob" -> bg(result) { Vaults.migrateBlob(call.argument<String>("id")!!, call.argument<String>("hash")) }
             "finishMigration" -> bg(result) { Vaults.finishMigration(); true }
-            // ---- encrypted backup ----
-            "backupPick" -> startSaf(call.argument<String>("mode") ?: "export", result)
-            "backupExport" -> {
-                val uri = Uri.parse(call.argument<String>("uri")!!)
-                val pass = call.argument<String>("pass")!!
-                val index = call.argument<String>("index")!!
-                val ids = call.argument<List<String>>("ids")!!
+            // ---- vault export / import (multi-part, foreground service) ----
+            "transferPickTree" -> startSaf("tree", result)
+            "transferPickFiles" -> startSaf("files", result)
+            "transferScan" -> {
+                val tree = call.argument<String>("tree")
+                val files = call.argument<List<String>>("files")
                 bg(result) {
-                    contentResolver.openOutputStream(uri, "wt")!!.buffered(1 shl 16).use { out ->
-                        Backup.write(out, pass, Vaults.profile, Vaults.key(), index, ids) { d, t -> progress("backup", d, t) }
-                    }
-                    true
+                    val list = if (tree != null) SafFiles.listTree(ctx, Uri.parse(tree))
+                    else (files ?: emptyList()).map { SafFiles.Entry(it, SafFiles.name(ctx, Uri.parse(it))) }
+                    SafFiles.scan(ctx, list)
                 }
             }
+            "transferOpen" -> bg(result) { TransferJob.open(ctx, call.argument<List<String>>("parts")!!, call.argument<String>("pass")!!) }
+            "exportInfo" -> bg(result) { TransferJob.exportInfo(ctx) }
+            "exportDiscard" -> bg(result) { TransferJob.discardExportJournal(ctx); true }
+            "exportStart" -> {
+                requestNotificationPermission()
+                val tree = Uri.parse(call.argument<String>("tree")!!)
+                val pass = call.argument<String>("pass")!!
+                val folders = call.argument<List<Map<String, Any?>>>("folders")!!
+                val items = call.argument<List<Map<String, Any?>>>("items")!!
+                val resume = call.argument<Boolean>("resume") == true
+                try {
+                    TransferJob.startExport(ctx, tree, pass, folders, items, resume)
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("BUSY", e.message, null)
+                }
+            }
+            "importStart" -> {
+                requestNotificationPermission()
+                try {
+                    TransferJob.startImport(ctx, call.argument<List<String>>("parts")!!, call.argument<String>("pass")!!, call.argument<List<String>>("ids")!!.toSet())
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("BUSY", e.message, null)
+                }
+            }
+            "transferStatus" -> {
+                val s = TransferJob.status
+                val now = System.currentTimeMillis()
+                val el = (now - s.phaseStartedAt).coerceAtLeast(1)
+                val eta = if (s.bytes > 0 && s.total > s.bytes) ((s.total - s.bytes) * el / s.bytes / 1000) else 0L
+                result.success(mapOf(
+                    "phase" to s.phase, "bytes" to s.bytes, "total" to s.total, "part" to s.part + 1, "parts" to s.parts,
+                    "file" to s.file, "code" to s.code, "etaSec" to eta, "verified" to s.verified, "kind" to s.kind,
+                    "elapsedSec" to (now - s.startedAt) / 1000, "result" to s.result,
+                ))
+            }
+            "transferCancel" -> { TransferJob.cancel(); result.success(true) }
+            "transferFinish" -> bg(result) { TransferJob.finishImport(); TransferJob.status.phase = "idle"; true }
+            "transferReset" -> { if (!TransferJob.running()) TransferJob.status.phase = "idle"; result.success(true) }
+            // old single-file backups (the previous feature) still import
             "backupImport" -> {
                 val uri = Uri.parse(call.argument<String>("uri")!!)
                 val pass = call.argument<String>("pass")!!
@@ -292,29 +331,33 @@ class MainActivity : FlutterActivity() {
 
     @Suppress("DEPRECATION")
     private fun startSaf(mode: String, result: MethodChannel.Result) {
-        val rc = if (mode == "export") RC_SAF_OUT else RC_SAF_IN
+        val rc = if (mode == "tree") RC_SAF_OUT else RC_SAF_IN
         if (pending.containsKey(rc)) {
             result.error("BUSY", "Another picker is open", null)
             return
         }
         pending[rc] = result
         try {
-            val intent = if (mode == "export") {
-                val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
-                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "application/octet-stream"
-                    putExtra(Intent.EXTRA_TITLE, "tictactoe-$stamp.vault")
-                }
+            val intent = if (mode == "tree") {
+                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                )
             } else {
                 Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
             }
             startActivityForResult(intent, rc)
         } catch (e: Exception) {
             pending.remove(rc)?.error("SAF", e.message, null)
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9201)
         }
     }
 
@@ -360,9 +403,26 @@ class MainActivity : FlutterActivity() {
                 }
                 r.success(out)
             }
-            RC_SAF_OUT, RC_SAF_IN -> {
+            RC_SAF_OUT -> {
                 val r = pending.remove(requestCode) ?: return
-                r.success(if (resultCode == Activity.RESULT_OK) data?.data?.toString() else null)
+                val u = if (resultCode == Activity.RESULT_OK) data?.data else null
+                if (u != null) {
+                    try {
+                        contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    } catch (_: Exception) {
+                    }
+                }
+                r.success(u?.toString())
+            }
+            RC_SAF_IN -> {
+                val r = pending.remove(requestCode) ?: return
+                val out = ArrayList<String>()
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val cd = data.clipData
+                    if (cd != null) { for (i in 0 until cd.itemCount) cd.getItemAt(i).uri?.let { out.add(it.toString()) } }
+                    else data.data?.let { out.add(it.toString()) }
+                }
+                r.success(out)
             }
             RC_CAPTURE, RC_VIDEO -> {
                 val r = pending.remove(requestCode) ?: return

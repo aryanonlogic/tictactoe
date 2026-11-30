@@ -45,9 +45,15 @@ void main() {
     test('empty and mixed boards have no winner', () {
       expect(winningLine(List<Mark>.filled(9, Mark.none)), isNull);
       final b = <Mark>[
-        Mark.x, Mark.o, Mark.x,
-        Mark.x, Mark.o, Mark.o,
-        Mark.o, Mark.x, Mark.x,
+        Mark.x,
+        Mark.o,
+        Mark.x,
+        Mark.x,
+        Mark.o,
+        Mark.o,
+        Mark.o,
+        Mark.x,
+        Mark.x,
       ];
       expect(winningLine(b), isNull);
       expect(boardFull(b), isTrue);
@@ -57,18 +63,30 @@ void main() {
   group('AI', () {
     test('takes an immediate win', () {
       final b = <Mark>[
-        Mark.o, Mark.o, Mark.none,
-        Mark.x, Mark.x, Mark.none,
-        Mark.none, Mark.none, Mark.none,
+        Mark.o,
+        Mark.o,
+        Mark.none,
+        Mark.x,
+        Mark.x,
+        Mark.none,
+        Mark.none,
+        Mark.none,
+        Mark.none,
       ];
       expect(bestMove(b, Mark.o), 2);
     });
 
     test('blocks an immediate loss', () {
       final b = <Mark>[
-        Mark.x, Mark.x, Mark.none,
-        Mark.none, Mark.o, Mark.none,
-        Mark.none, Mark.none, Mark.none,
+        Mark.x,
+        Mark.x,
+        Mark.none,
+        Mark.none,
+        Mark.o,
+        Mark.none,
+        Mark.none,
+        Mark.none,
+        Mark.none,
       ];
       expect(bestMove(b, Mark.o), 2);
     });
