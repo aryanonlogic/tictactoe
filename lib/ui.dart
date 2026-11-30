@@ -151,6 +151,7 @@ Future<bool> confirmDialog(
   final r = await showGlassDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
+      scrollable: true,
       shape:
           RoundedRectangleBorder(borderRadius: BorderRadius.circular(Rad.lg)),
       title: Text(title,
@@ -183,6 +184,7 @@ Future<String?> promptText(
   final r = await showGlassDialog<String>(
     context: context,
     builder: (ctx) => AlertDialog(
+      scrollable: true,
       shape:
           RoundedRectangleBorder(borderRadius: BorderRadius.circular(Rad.lg)),
       title: Text(title,

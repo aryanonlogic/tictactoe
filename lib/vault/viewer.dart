@@ -344,51 +344,54 @@ class _PhotoPageState extends State<_PhotoPage> {
             zoomed ? Matrix4.identity() : Matrix4.diagonal3Values(2.5, 2.5, 1);
       },
       child: Center(
-        child: FutureBuilder<Uint8List?>(
-          future: _future,
-          builder: (context, snap) {
-            if (snap.connectionState != ConnectionState.done) {
-              // instant: show the grid thumbnail while the full image is decrypted
-              return Stack(
-                alignment: Alignment.center,
-                children: [
-                  if (_thumb != null)
-                    Image.memory(_thumb!,
-                        fit: BoxFit.contain,
-                        width: double.infinity,
-                        height: double.infinity),
-                  const SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white)),
-                ],
+        child: Hero(
+          tag: 'item-${widget.item.id}',
+          child: FutureBuilder<Uint8List?>(
+            future: _future,
+            builder: (context, snap) {
+              if (snap.connectionState != ConnectionState.done) {
+                // instant: show the grid thumbnail while the full image is decrypted
+                return Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (_thumb != null)
+                      Image.memory(_thumb!,
+                          fit: BoxFit.contain,
+                          width: double.infinity,
+                          height: double.infinity),
+                    const SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white)),
+                  ],
+                );
+              }
+              final bytes = snap.data;
+              if (bytes == null) {
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.broken_image_outlined,
+                        color: Colors.white54, size: 48),
+                    const SizedBox(height: Sp.x12),
+                    Text('Can’t display this image',
+                        style: Ty.subhead.copyWith(color: Colors.white70)),
+                  ],
+                );
+              }
+              return InteractiveViewer(
+                transformationController: _tc,
+                minScale: 1,
+                maxScale: 6,
+                child: Image.memory(bytes,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    width: double.infinity,
+                    height: double.infinity),
               );
-            }
-            final bytes = snap.data;
-            if (bytes == null) {
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.broken_image_outlined,
-                      color: Colors.white54, size: 48),
-                  const SizedBox(height: Sp.x12),
-                  Text('Can’t display this image',
-                      style: Ty.subhead.copyWith(color: Colors.white70)),
-                ],
-              );
-            }
-            return InteractiveViewer(
-              transformationController: _tc,
-              minScale: 1,
-              maxScale: 6,
-              child: Image.memory(bytes,
-                  fit: BoxFit.contain,
-                  gaplessPlayback: true,
-                  width: double.infinity,
-                  height: double.infinity),
-            );
-          },
+            },
+          ),
         ),
       ),
     );

@@ -345,6 +345,7 @@ class _ExportScreenState extends State<ExportScreen>
     final parts = (bytes / 983040000).ceil().clamp(1, 100000);
     final active = st.kind == 'export' && (st.running || st.finished);
     return Scaffold(
+      backgroundColor: kPaper,
       body: Stack(
         children: [
           SafeArea(
@@ -707,6 +708,7 @@ class _ImportScreenState extends State<ImportScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: kPaper,
       body: Stack(
         children: [
           SafeArea(

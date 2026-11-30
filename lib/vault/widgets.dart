@@ -164,41 +164,32 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).height < 520;
-    final d = compact ? 72.0 : 96.0;
-    return LayoutBuilder(
-      builder: (context, c) => SingleChildScrollView(
+    final d = compact ? 56.0 : 96.0;
+    return Center(
+      child: SingleChildScrollView(
         physics: const ClampingScrollPhysics(),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: c.maxHeight),
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: Sp.x32, vertical: Sp.x16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: d,
-                    height: d,
-                    child: GlassPanel(
-                      radius: d / 2,
-                      child: Center(
-                          child: Icon(icon, size: d * 0.38, color: kInk)),
-                    ),
-                  ),
-                  const SizedBox(height: Sp.x20),
-                  Text(title, style: Ty.title, textAlign: TextAlign.center),
-                  const SizedBox(height: Sp.x8),
-                  Text(message, style: Ty.subhead, textAlign: TextAlign.center),
-                  if (actionLabel != null) ...[
-                    const SizedBox(height: Sp.x24),
-                    PillButton(
-                        label: actionLabel!, onPressed: onAction, width: 176),
-                  ],
-                ],
-              ),
+        padding: EdgeInsets.symmetric(
+            horizontal: Sp.x32, vertical: compact ? Sp.x8 : Sp.x16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: d,
+              height: d,
+              child: GlassPanel(
+                  radius: d / 2,
+                  child:
+                      Center(child: Icon(icon, size: d * 0.38, color: kInk))),
             ),
-          ),
+            SizedBox(height: compact ? Sp.x12 : Sp.x20),
+            Text(title, style: Ty.title, textAlign: TextAlign.center),
+            const SizedBox(height: Sp.x8),
+            Text(message, style: Ty.subhead, textAlign: TextAlign.center),
+            if (actionLabel != null) ...[
+              SizedBox(height: compact ? Sp.x12 : Sp.x24),
+              PillButton(label: actionLabel!, onPressed: onAction, width: 176),
+            ],
+          ],
         ),
       ),
     );
@@ -362,6 +353,10 @@ class ThumbTile extends StatefulWidget {
     required this.selected,
     required this.onTap,
     required this.onLongPress,
+    this.radius,
+    this.heroTag,
+    this.onDragMove,
+    this.onDragEnd,
   });
 
   final VaultItem item;
@@ -369,6 +364,16 @@ class ThumbTile extends StatefulWidget {
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
+
+  /// Corner radius (0 for the edge-to-edge gallery grid).
+  final double? radius;
+
+  /// Shared-element transition into the viewer.
+  final Object? heroTag;
+
+  /// While selecting: press-and-hold then drag across tiles (global position of the finger).
+  final ValueChanged<Offset>? onDragMove;
+  final VoidCallback? onDragEnd;
 
   @override
   State<ThumbTile> createState() => _ThumbTileState();
@@ -435,27 +440,39 @@ class _ThumbTileState extends State<ThumbTile> {
             HapticFeedback.mediumImpact();
             widget.onLongPress();
           },
-          child: AnimatedScale(
-            scale: widget.selected ? 0.94 : 1,
-            duration: Mo.fast,
-            curve: Mo.out,
-            child: ClipRRect(
-              borderRadius: Rad.tile,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _base(it),
-                  if (it.kind == FileKind.video)
-                    Positioned(
-                      left: Sp.x8,
-                      bottom: Sp.x8,
-                      child: _Badge(
-                        icon: Icons.play_arrow_rounded,
-                        text: it.durMs > 0 ? fmtDur(it.durMs) : null,
+          onLongPressMoveUpdate: widget.onDragMove == null
+              ? null
+              : (d) => widget.onDragMove!(d.globalPosition),
+          onLongPressEnd:
+              widget.onDragEnd == null ? null : (_) => widget.onDragEnd!(),
+          child: MetaData(
+            metaData: 'tile:${it.id}',
+            behavior: HitTestBehavior.translucent,
+            child: AnimatedScale(
+              scale: widget.selected ? 0.94 : 1,
+              duration: Mo.fast,
+              curve: Mo.out,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(widget.radius ?? Rad.sm),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    widget.heroTag != null
+                        ? Hero(tag: widget.heroTag!, child: _base(it))
+                        : _base(it),
+                    if (it.kind == FileKind.video)
+                      Positioned(
+                        left: Sp.x8,
+                        bottom: Sp.x8,
+                        child: _Badge(
+                          icon: Icons.play_arrow_rounded,
+                          text: it.durMs > 0 ? fmtDur(it.durMs) : null,
+                        ),
                       ),
-                    ),
-                  if (widget.selecting) _SelectMark(selected: widget.selected),
-                ],
+                    if (widget.selecting)
+                      _SelectMark(selected: widget.selected),
+                  ],
+                ),
               ),
             ),
           ),
@@ -506,6 +523,12 @@ class _Placeholder extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, c) {
+          if (c.maxHeight < 96) {
+            // tiny tile (e.g. a list thumbnail): the glyph only
+            return Padding(
+                padding: const EdgeInsets.all(Sp.x4),
+                child: Center(child: FileGlyph(item: item)));
+          }
           final lines = c.maxHeight >= 130 ? 2 : 1;
           return Padding(
             padding: const EdgeInsets.fromLTRB(Sp.x8, Sp.x12, Sp.x8, Sp.x8),
@@ -717,6 +740,317 @@ class BusyScrim extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Floating blurred glass bar (bottom). Children are laid out in a row; keep them to ~4 items.
+class FloatingGlassBar extends StatelessWidget {
+  const FloatingGlassBar(
+      {super.key,
+      required this.children,
+      this.mainAxisAlignment = MainAxisAlignment.spaceBetween});
+  final List<Widget> children;
+  final MainAxisAlignment mainAxisAlignment;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(Sp.gutter, 0, Sp.gutter,
+          Sp.x12 + MediaQuery.paddingOf(context).bottom),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: GlassPanel(
+            radius: Rad.xl,
+            blur: 24,
+            padding:
+                const EdgeInsets.symmetric(horizontal: Sp.x8, vertical: Sp.x8),
+            child:
+                Row(mainAxisAlignment: mainAxisAlignment, children: children),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Text action inside the floating bar (48 dp target).
+class BarAction extends StatelessWidget {
+  const BarAction(
+      {super.key, required this.label, required this.onTap, this.icon});
+  final String label;
+  final VoidCallback? onTap;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = icon != null &&
+        (MediaQuery.sizeOf(context).width < 380 ||
+            MediaQuery.textScalerOf(context).scale(15) > 19);
+    if (compact) {
+      return IconButton(
+        tooltip: label,
+        onPressed: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              },
+        icon: Icon(icon, color: onTap == null ? kSub : kInk),
+      );
+    }
+    return Flexible(
+      child: TextButton(
+        onPressed: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              },
+        style: TextButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.symmetric(horizontal: Sp.x12)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 20),
+              const SizedBox(width: Sp.x4)
+            ],
+            Flexible(
+                child: Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Ty.callout
+                        .copyWith(color: onTap == null ? kSub : kInk))),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Dark primary pill used for "Add" (same height as BarAction).
+class BarPrimary extends StatelessWidget {
+  const BarPrimary({super.key, required this.label, required this.onTap});
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Flexible(
+      child: TextButton(
+        onPressed: () {
+          HapticFeedback.lightImpact();
+          onTap();
+        },
+        style: TextButton.styleFrom(
+          backgroundColor: kInk,
+          foregroundColor: Colors.white,
+          minimumSize: const Size(72, 48),
+          padding: const EdgeInsets.symmetric(horizontal: Sp.x20),
+          shape: const StadiumBorder(),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(label,
+              maxLines: 1,
+              style: Ty.callout
+                  .copyWith(color: Colors.white, fontWeight: FontWeight.w600)),
+        ),
+      ),
+    );
+  }
+}
+
+/// Pill segmented control on paper (All / Photos / Videos).
+class PaperSegmented extends StatelessWidget {
+  const PaperSegmented(
+      {super.key,
+      required this.labels,
+      required this.index,
+      required this.onChanged});
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+          color: const Color(0xFFEFEFEC),
+          borderRadius: BorderRadius.circular(Rad.pill)),
+      child: Row(
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            Expanded(
+              child: Semantics(
+                button: true,
+                selected: i == index,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (i != index) {
+                      HapticFeedback.selectionClick();
+                      onChanged(i);
+                    }
+                  },
+                  child: AnimatedContainer(
+                    duration: Mo.base,
+                    curve: Mo.out,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: i == index ? Colors.white : Colors.transparent,
+                      borderRadius: BorderRadius.circular(Rad.pill),
+                      boxShadow: i == index ? Elev.low : Elev.none,
+                    ),
+                    child: Text(labels[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Ty.callout.copyWith(
+                            fontWeight:
+                                i == index ? FontWeight.w600 : FontWeight.w500,
+                            color: i == index ? kInk : kSub)),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Rounded inset group: children separated by hairlines.
+class InsetGroup extends StatelessWidget {
+  const InsetGroup(
+      {super.key, required this.children, this.dividerIndent = 64});
+  final List<Widget> children;
+  final double dividerIndent;
+
+  @override
+  Widget build(BuildContext context) {
+    final out = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) {
+        out.add(Divider(
+            height: 1,
+            thickness: 0.5,
+            indent: dividerIndent,
+            color: const Color(0xFFE6E6E3)));
+      }
+      out.add(children[i]);
+    }
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(Rad.lg),
+        border: Border.all(color: const Color(0xFFEDEDEA), width: 0.5),
+        boxShadow: Elev.low,
+      ),
+      child: ClipRRect(
+          borderRadius: BorderRadius.circular(Rad.lg),
+          child: Material(
+              color: Colors.transparent, child: Column(children: out))),
+    );
+  }
+}
+
+/// Large screen title with a quiet subtitle (used by Vault, Photos, Files...).
+class LargeTitle extends StatelessWidget {
+  const LargeTitle({super.key, required this.title, this.subtitle});
+  final String title;
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          Sp.gutter + Sp.x4, Sp.x4, Sp.gutter, Sp.x12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title,
+              style: Ty.largeTitle.copyWith(fontSize: 40, letterSpacing: -1.2),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis),
+          if (subtitle != null) ...[
+            const SizedBox(height: Sp.x4),
+            Text(subtitle!,
+                style: Ty.subhead.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()]),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Round 44 dp glass back/close button.
+class RoundBack extends StatelessWidget {
+  const RoundBack({super.key, this.onTap});
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => GlassIconButton(
+      icon: Icons.arrow_back_ios_new,
+      tooltip: 'Back',
+      onPressed: onTap ?? () => Navigator.of(context).pop());
+}
+
+/// Staggered entrance (fade + 12 dp slide). Honours the system "remove animations" setting.
+class FadeSlideIn extends StatefulWidget {
+  const FadeSlideIn({super.key, required this.child, this.delay = 0});
+  final Widget child;
+
+  /// Stagger step (each step is 70 ms).
+  final int delay;
+
+  @override
+  State<FadeSlideIn> createState() => _FadeSlideInState();
+}
+
+class _FadeSlideInState extends State<FadeSlideIn>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c =
+      AnimationController(vsync: this, duration: Mo.slow);
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _c.value = 1;
+    } else {
+      Future<void>.delayed(Duration(milliseconds: 70 * widget.delay), () {
+        if (mounted) _c.forward();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = CurvedAnimation(parent: _c, curve: Mo.emphasized);
+    return AnimatedBuilder(
+      animation: a,
+      builder: (context, child) => Opacity(
+          opacity: a.value,
+          child: Transform.translate(
+              offset: Offset(0, 12 * (1 - a.value)), child: child)),
+      child: widget.child,
     );
   }
 }

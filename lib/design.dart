@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 
 /// Design tokens. Every screen uses these (spacing, type scale, radii, elevation, motion), never ad-hoc numbers.
 /// Palette stays strictly black / white / neutral grey (enforced by the UI audit).
+/// Vault page background (near-white paper).
+const Color kPaper = Color(0xFFFBFBF9);
+
 class Sp {
   static const double x2 = 2,
       x4 = 4,
@@ -36,6 +39,24 @@ class Ty {
       color: ink);
   static const TextStyle display = TextStyle(
       fontSize: 36, fontWeight: FontWeight.w300, height: 1.1, color: ink);
+
+  /// Large light numerals for the hero tiles (tabular so counts never jitter).
+  static const TextStyle numeral = TextStyle(
+    fontSize: 44,
+    fontWeight: FontWeight.w200,
+    letterSpacing: -1.5,
+    height: 1.0,
+    color: ink,
+    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+  );
+  static const TextStyle tabular =
+      TextStyle(fontFeatures: <FontFeature>[FontFeature.tabularFigures()]);
+  static const TextStyle eyebrow = TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 1.4,
+      height: 1.2,
+      color: sub);
   static const TextStyle title = TextStyle(
       fontSize: 20,
       fontWeight: FontWeight.w600,
@@ -76,6 +97,10 @@ class Elev {
 }
 
 class Mo {
+  /// Spring used for press feedback and selection (physics-style overshoot-free settle).
+  static const SpringDescription spring =
+      SpringDescription(mass: 1, stiffness: 420, damping: 30);
+
   static const Duration fast = Duration(milliseconds: 140);
   static const Duration base = Duration(milliseconds: 240);
   static const Duration slow = Duration(milliseconds: 380);

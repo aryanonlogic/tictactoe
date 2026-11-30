@@ -46,8 +46,11 @@ class _SplashScreenState extends State<SplashScreen>
 
   @override
   Widget build(BuildContext context) {
-    final w = MediaQuery.sizeOf(context).width;
-    final board = (w * 0.6).clamp(160.0, 260.0).toDouble();
+    final sz = MediaQuery.sizeOf(context);
+    final board = (sz.width * 0.6)
+        .clamp(80.0, 260.0)
+        .toDouble()
+        .clamp(0.0, sz.height * 0.42);
     final letters = _title.split('');
     return Scaffold(
       body: Center(
@@ -59,50 +62,53 @@ class _SplashScreenState extends State<SplashScreen>
                 1.07 - 0.07 * Curves.easeOutCubic.transform(_seg(t, 0.0, 0.8));
             final lift = -16 * Curves.easeInOut.transform(_seg(t, 0.78, 1.0));
             final tag = Curves.easeOut.transform(_seg(t, 0.9, 1.0));
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Transform.translate(
-                  offset: Offset(0, lift),
-                  child: Transform.scale(
-                    scale: push,
-                    child: GlassPanel(
-                      radius: 36,
-                      padding: const EdgeInsets.all(18),
-                      child: SizedBox(
-                        width: board,
-                        height: board,
-                        child: CustomPaint(painter: _SplashBoardPainter(t)),
+            return FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Transform.translate(
+                    offset: Offset(0, lift),
+                    child: Transform.scale(
+                      scale: push,
+                      child: GlassPanel(
+                        radius: 36,
+                        padding: const EdgeInsets.all(18),
+                        child: SizedBox(
+                          width: board,
+                          height: board,
+                          child: CustomPaint(painter: _SplashBoardPainter(t)),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 26),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < letters.length; i++)
-                        _letter(
-                            letters[i],
-                            Curves.easeOutCubic.transform(_seg(
-                                t,
-                                0.8 + 0.12 * i / letters.length,
-                                0.9 + 0.1 * i / letters.length))),
-                    ],
+                  const SizedBox(height: 26),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < letters.length; i++)
+                          _letter(
+                              letters[i],
+                              Curves.easeOutCubic.transform(_seg(
+                                  t,
+                                  0.8 + 0.12 * i / letters.length,
+                                  0.9 + 0.1 * i / letters.length))),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Opacity(
-                  opacity: tag,
-                  child: const Text(
-                    'PLAY  ·  THINK  ·  WIN',
-                    style:
-                        TextStyle(fontSize: 11, letterSpacing: 3, color: kSub),
+                  const SizedBox(height: 12),
+                  Opacity(
+                    opacity: tag,
+                    child: const Text(
+                      'PLAY  ·  THINK  ·  WIN',
+                      style: TextStyle(
+                          fontSize: 11, letterSpacing: 3, color: kSub),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             );
           },
         ),

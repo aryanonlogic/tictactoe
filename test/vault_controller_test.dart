@@ -74,11 +74,13 @@ void main() {
     });
   });
 
-  test('an empty vault gets the two default folders', () async {
+  test(
+      'an empty vault gets the three built-in folders (Pictures, Videos, Files)',
+      () async {
     final v = VaultController();
     await v.unlock();
     expect(v.folders.map((f) => f.id).toList(),
-        <String>[kPicturesFolder, kVideosFolder]);
+        <String>[kPicturesFolder, kVideosFolder, kFilesFolder]);
     expect(saved, isNotNull);
   });
 

@@ -316,35 +316,98 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       body: Stack(
         children: [
           SafeArea(
-            child: Padding(
-              padding:
-                  const EdgeInsets.fromLTRB(Sp.x24, Sp.x16, Sp.x24, Sp.x16),
-              child: Column(
-                children: [
-                  _header(),
-                  Expanded(
-                    child: Center(
-                      child: LayoutBuilder(
-                        builder: (context, c) {
-                          final size = min(c.maxWidth, c.maxHeight);
-                          return SizedBox(
-                            width: size,
-                            height: size,
-                            child: GlassPanel(
-                              radius: Rad.xl,
-                              padding: const EdgeInsets.all(Sp.x12),
-                              child: _buildBoard(size - 2 * Sp.x12),
-                            ),
-                          );
-                        },
-                      ),
+            child: LayoutBuilder(
+              builder: (context, c) {
+                final land =
+                    c.maxWidth > c.maxHeight * 1.1 && c.maxWidth >= 520;
+                final short = !land && c.maxHeight < 520;
+                Widget board(double maxW, double maxH) {
+                  final size = max(60.0, min(maxW, maxH));
+                  return SizedBox(
+                    width: size,
+                    height: size,
+                    child: GlassPanel(
+                      radius: Rad.xl,
+                      padding: const EdgeInsets.all(Sp.x12),
+                      child: _buildBoard(size - 2 * Sp.x12),
                     ),
+                  );
+                }
+
+                if (land) {
+                  // wide or very short windows: board on the left, controls on the right (scrollable if still too tall)
+                  final panelW = min(320.0, c.maxWidth * 0.42);
+                  return Padding(
+                    padding: const EdgeInsets.all(Sp.x16),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: LayoutBuilder(
+                            builder: (context, b) =>
+                                Center(child: board(b.maxWidth, b.maxHeight)),
+                          ),
+                        ),
+                        const SizedBox(width: Sp.x16),
+                        SizedBox(
+                          width: panelW,
+                          child: Center(
+                            child: SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _header(),
+                                  const SizedBox(height: Sp.x12),
+                                  _status(),
+                                  const SizedBox(height: Sp.x12),
+                                  _bottomBar(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+                if (short) {
+                  // narrow and short: everything stays reachable in a scrolling column
+                  final side = min(c.maxWidth - 2 * Sp.x24, 300.0);
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(
+                        Sp.x24, Sp.x12, Sp.x24, Sp.x16),
+                    child: Column(
+                      children: [
+                        _header(),
+                        const SizedBox(height: Sp.x12),
+                        board(side, side),
+                        const SizedBox(height: Sp.x12),
+                        _status(),
+                        const SizedBox(height: Sp.x12),
+                        _bottomBar(),
+                      ],
+                    ),
+                  );
+                }
+                return Padding(
+                  padding:
+                      const EdgeInsets.fromLTRB(Sp.x24, Sp.x16, Sp.x24, Sp.x16),
+                  child: Column(
+                    children: [
+                      _header(),
+                      Expanded(
+                        child: Center(
+                          child: LayoutBuilder(
+                              builder: (context, b) =>
+                                  board(b.maxWidth, b.maxHeight)),
+                        ),
+                      ),
+                      _status(),
+                      const SizedBox(height: Sp.x16),
+                      _bottomBar(),
+                    ],
                   ),
-                  _status(),
-                  const SizedBox(height: Sp.x16),
-                  _bottomBar(),
-                ],
-              ),
+                );
+              },
             ),
           ),
           if (_over)
@@ -432,16 +495,22 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   }
 
   Widget _bottomBar() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        GlassIconButton(onPressed: _undo, icon: Icons.history, tooltip: 'Undo'),
-        PillButton(label: 'New Game', onPressed: _newGame),
-        GlassIconButton(
-            onPressed: _showSettings,
-            icon: Icons.settings_outlined,
-            tooltip: 'Game settings'),
-      ],
+    return LayoutBuilder(
+      builder: (context, c) {
+        final w = (c.maxWidth - 2 * 52 - Sp.x16).clamp(64.0, 168.0);
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            GlassIconButton(
+                onPressed: _undo, icon: Icons.history, tooltip: 'Undo'),
+            PillButton(label: 'New Game', onPressed: _newGame, width: w),
+            GlassIconButton(
+                onPressed: _showSettings,
+                icon: Icons.settings_outlined,
+                tooltip: 'Game settings'),
+          ],
+        );
+      },
     );
   }
 

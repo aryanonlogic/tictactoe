@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../design.dart';
+import '../format.dart';
 import '../native.dart';
 import '../ui.dart';
 import 'actions.dart';
 import 'busy_overlay.dart';
+import 'files_screen.dart';
 import 'folder_screen.dart';
 import 'models.dart';
 import 'settings_screen.dart';
@@ -96,6 +98,7 @@ class _VaultScreenState extends State<VaultScreen> {
   Widget build(BuildContext context) {
     final vault = session.vault;
     return Scaffold(
+      backgroundColor: kPaper,
       body: Stack(
         children: [
           SafeArea(
@@ -106,36 +109,131 @@ class _VaultScreenState extends State<VaultScreen> {
                 child: ListenableBuilder(
                   listenable: vault,
                   builder: (context, _) {
-                    final folders = vault.visibleFolders;
                     final total = vault.items.length;
-                    return Column(
+                    final custom = vault.customFolders;
+                    final photos = vault.countIn(kPicturesFolder);
+                    final videos = vault.countIn(kVideosFolder);
+                    final docs = vault.documents.length;
+                    final newest = vault.itemsIn(kPicturesFolder);
+                    final videoMs = vault.items
+                        .where((e) => e.kind == FileKind.video)
+                        .fold<int>(0, (a, e) => a + e.durMs);
+                    return ListView(
+                      padding: EdgeInsets.fromLTRB(0, Sp.x8, 0,
+                          150 + MediaQuery.paddingOf(context).bottom),
                       children: [
-                        _Header(
-                          subtitle: total == 0
-                              ? 'Empty'
-                              : '$total ${total == 1 ? 'file' : 'files'} · ${folders.length} ${folders.length == 1 ? 'folder' : 'folders'}',
+                        FadeSlideIn(
+                          child: _Header(
+                            subtitle: total == 0
+                                ? 'Empty · encrypted on this phone'
+                                : '$total ${total == 1 ? 'item' : 'items'} · encrypted on this phone',
+                          ),
                         ),
-                        Expanded(
-                          child: ListView.separated(
-                            padding: EdgeInsets.fromLTRB(
-                                Sp.gutter,
-                                Sp.x8,
-                                Sp.gutter,
-                                150 + MediaQuery.paddingOf(context).bottom),
-                            itemCount: folders.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(height: Sp.x12),
-                            itemBuilder: (context, i) {
-                              final f = folders[i];
-                              return _FolderCard(
-                                folder: f,
-                                count: vault.countIn(f.id),
-                                onTap: () => Navigator.of(context).push(
-                                    fadeRoute<void>(
-                                        FolderScreen(folderId: f.id))),
-                                onLongPress: () => _folderMenu(f),
-                              );
-                            },
+                        Padding(
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: Sp.gutter),
+                          child: FadeSlideIn(
+                            delay: 1,
+                            child: IntrinsicHeight(
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    child: HeroTile(
+                                      key: const ValueKey('hero-photos'),
+                                      dark: true,
+                                      label: 'Photos',
+                                      sub: newest.isEmpty
+                                          ? 'nothing yet'
+                                          : 'newest ${dayLabel(newest.first.added).toLowerCase()}',
+                                      count: photos,
+                                      onTap: () => Navigator.of(context).push(
+                                          fadeRoute<void>(const FolderScreen(
+                                              folderId: kPicturesFolder))),
+                                    ),
+                                  ),
+                                  const SizedBox(width: Sp.x12),
+                                  Expanded(
+                                    child: HeroTile(
+                                      key: const ValueKey('hero-videos'),
+                                      label: 'Videos',
+                                      sub: fmtTotalDur(videoMs),
+                                      count: videos,
+                                      onTap: () => Navigator.of(context).push(
+                                          fadeRoute<void>(const FolderScreen(
+                                              folderId: kVideosFolder))),
+                                    ),
+                                  ),
+                                  const SizedBox(width: Sp.x12),
+                                  Expanded(
+                                    child: HeroTile(
+                                      key: const ValueKey('hero-files'),
+                                      label: 'Files',
+                                      sub: 'PDF · Docs',
+                                      count: docs,
+                                      onTap: () => Navigator.of(context).push(
+                                          fadeRoute<void>(const FilesScreen())),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        FadeSlideIn(
+                            delay: 2,
+                            child: _StorageLine(vaultBytes: vault.vaultBytes)),
+                        FadeSlideIn(
+                          delay: 3,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: Sp.gutter),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                      Sp.x4, Sp.x24, Sp.x4, Sp.x8),
+                                  child: Text('FOLDERS', style: Ty.eyebrow),
+                                ),
+                                if (custom.isEmpty)
+                                  InsetGroup(
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.all(Sp.x20),
+                                        child: Row(
+                                          children: [
+                                            const Icon(
+                                                Icons
+                                                    .create_new_folder_outlined,
+                                                color: kSub),
+                                            const SizedBox(width: Sp.x16),
+                                            Expanded(
+                                                child: Text(
+                                                    'No folders yet. Tap New Folder to organise your files.',
+                                                    style: Ty.subhead)),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                else
+                                  InsetGroup(
+                                    children: [
+                                      for (final f in custom)
+                                        _FolderRow(
+                                          folder: f,
+                                          count: vault.countIn(f.id),
+                                          onTap: () => Navigator.of(context)
+                                              .push(fadeRoute<void>(
+                                                  FolderScreen(
+                                                      folderId: f.id))),
+                                          onLongPress: () => _folderMenu(f),
+                                        ),
+                                    ],
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
                       ],
@@ -153,33 +251,20 @@ class _VaultScreenState extends State<VaultScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const RestoreBanner(),
-                GlassBar(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                        Sp.gutter, Sp.x12, Sp.gutter, Sp.x12),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Flexible(
-                            child: PillButton(
-                                label: 'New Folder',
-                                outlined: true,
-                                width: 160,
-                                onPressed: () async {
-                                  final id = await newFolderFlow(context);
-                                  if (id != null && context.mounted) {
-                                    HapticFeedback.lightImpact();
-                                  }
-                                })),
-                        const SizedBox(width: Sp.x12),
-                        Flexible(
-                            child: PillButton(
-                                label: 'Add Files',
-                                width: 160,
-                                onPressed: () => addFlow(context))),
-                      ],
+                FloatingGlassBar(
+                  children: [
+                    BarAction(
+                      label: 'New Folder',
+                      icon: Icons.create_new_folder_outlined,
+                      onTap: () async {
+                        final id = await newFolderFlow(context);
+                        if (id != null && context.mounted) {
+                          HapticFeedback.lightImpact();
+                        }
+                      },
                     ),
-                  ),
+                    BarPrimary(label: 'Add', onTap: () => addFlow(context)),
+                  ],
                 ),
               ],
             ),
@@ -197,49 +282,196 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding:
-          const EdgeInsets.fromLTRB(Sp.gutter + Sp.x4, Sp.x16, Sp.x8, Sp.x12),
-      child: Row(
-        children: [
-          Expanded(
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: LargeTitle(title: 'Vault', subtitle: subtitle)),
+        Padding(
+          padding: const EdgeInsets.only(top: Sp.x8, right: Sp.gutter),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GlassIconButton(
+                icon: Icons.settings_outlined,
+                tooltip: 'Settings',
+                onPressed: () => Navigator.of(context)
+                    .push(fadeRoute<void>(const SettingsScreen())),
+              ),
+              const SizedBox(width: Sp.x8),
+              GlassIconButton(
+                icon: Icons.lock_outline,
+                tooltip: 'Lock',
+                onPressed: () {
+                  HapticFeedback.mediumImpact();
+                  session.lock();
+                },
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One of the three always-visible hero tiles (Photos is the dark one).
+class HeroTile extends StatefulWidget {
+  const HeroTile(
+      {super.key,
+      required this.label,
+      required this.sub,
+      required this.count,
+      required this.onTap,
+      this.dark = false});
+  final String label;
+  final String sub;
+  final int count;
+  final VoidCallback onTap;
+  final bool dark;
+
+  @override
+  State<HeroTile> createState() => _HeroTileState();
+}
+
+class _HeroTileState extends State<HeroTile> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = widget.dark ? Colors.white : kInk;
+    final sub = widget.dark ? const Color(0xFFB8B8B4) : kSub;
+    return Semantics(
+      button: true,
+      label: '${widget.label}, ${widget.count} items',
+      child: GestureDetector(
+        onTapDown: (_) => setState(() => _down = true),
+        onTapCancel: () => setState(() => _down = false),
+        onTapUp: (_) => setState(() => _down = false),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          widget.onTap();
+        },
+        child: AnimatedScale(
+          scale: _down ? 0.965 : 1,
+          duration: Mo.fast,
+          curve: Mo.out,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 148),
+            padding: const EdgeInsets.fromLTRB(Sp.x16, Sp.x16, Sp.x12, Sp.x16),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(Rad.lg),
+              color: widget.dark ? null : Colors.white,
+              gradient: widget.dark
+                  ? const RadialGradient(
+                      center: Alignment(0.7, -0.8),
+                      radius: 1.3,
+                      colors: [Color(0xFF3A3A3A), Color(0xFF0B0B0B)])
+                  : null,
+              border: widget.dark
+                  ? null
+                  : Border.all(color: const Color(0xFFEDEDEA), width: 0.5),
+              boxShadow: widget.dark ? Elev.mid : Elev.low,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Vault', style: Ty.largeTitle),
-                const SizedBox(height: Sp.x2),
-                Text(subtitle, style: Ty.subhead),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(widget.label,
+                        style: Ty.callout
+                            .copyWith(color: fg, fontWeight: FontWeight.w600),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: Sp.x2),
+                    Text(widget.sub,
+                        style: Ty.caption.copyWith(color: sub),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+                const SizedBox(height: Sp.x16),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.bottomLeft,
+                  child: Text('${widget.count}',
+                      style: Ty.numeral.copyWith(color: fg)),
+                ),
               ],
             ),
           ),
-          GlassIconButton(
-            icon: Icons.settings_outlined,
-            tooltip: 'Settings',
-            onPressed: () => Navigator.of(context)
-                .push(fadeRoute<void>(const SettingsScreen())),
+        ),
+      ),
+    );
+  }
+}
+
+class _StorageLine extends StatefulWidget {
+  const _StorageLine({required this.vaultBytes});
+  final int vaultBytes;
+
+  @override
+  State<_StorageLine> createState() => _StorageLineState();
+}
+
+class _StorageLineState extends State<_StorageLine> {
+  int? _free;
+
+  @override
+  void initState() {
+    super.initState();
+    Native.storageFree().then((v) {
+      if (mounted) setState(() => _free = v);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final used = widget.vaultBytes;
+    final free = _free;
+    final frac = free == null ? 0.0 : (used / (used + free)).clamp(0.0, 1.0);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          Sp.gutter + Sp.x4, Sp.x16, Sp.gutter + Sp.x4, 0),
+      child: Row(
+        children: [
+          Text(fmtSize(used),
+              style: Ty.footnote.copyWith(
+                  color: kInk,
+                  fontFeatures: const [FontFeature.tabularFigures()])),
+          const SizedBox(width: Sp.x12),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                  value: free == null
+                      ? 0
+                      : (frac < 0.02 && used > 0 ? 0.02 : frac),
+                  minHeight: 3,
+                  color: kInk,
+                  backgroundColor: const Color(0xFFE6E6E3)),
+            ),
           ),
-          const SizedBox(width: Sp.x8),
-          GlassIconButton(
-            icon: Icons.lock_outline,
-            tooltip: 'Lock',
-            onPressed: () {
-              HapticFeedback.mediumImpact();
-              session.lock();
-            },
-          ),
+          const SizedBox(width: Sp.x12),
+          Flexible(
+              child: Text(
+                  free == null ? 'in the vault' : 'of ${fmtSize(free)} free',
+                  style: Ty.footnote,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis)),
         ],
       ),
     );
   }
 }
 
-class _FolderCard extends StatelessWidget {
-  const _FolderCard(
+class _FolderRow extends StatelessWidget {
+  const _FolderRow(
       {required this.folder,
       required this.count,
       required this.onTap,
       required this.onLongPress});
-
   final VaultFolder folder;
   final int count;
   final VoidCallback onTap;
@@ -247,44 +479,48 @@ class _FolderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final icon = switch (folder.id) {
-      kPicturesFolder => Icons.photo_outlined,
-      kVideosFolder => Icons.movie_outlined,
-      kFilesFolder => Icons.description_outlined,
-      _ => Icons.folder_outlined,
-    };
     return Semantics(
       button: true,
       label: '${folder.name}, $count files',
-      child: GlassPanel(
-        radius: Rad.lg,
-        child: InkWell(
-          onTap: onTap,
-          onLongPress: () {
-            HapticFeedback.mediumImpact();
-            onLongPress();
-          },
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 68),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: Sp.x16, vertical: Sp.x12),
-              child: Row(
-                children: [
-                  Icon(icon, size: 26, color: kInk),
-                  const SizedBox(width: Sp.x16),
-                  Expanded(
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        onLongPress: () {
+          HapticFeedback.mediumImpact();
+          onLongPress();
+        },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 60),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+                horizontal: Sp.x16, vertical: Sp.x12),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                      color: const Color(0xFFF3F3F1),
+                      borderRadius: BorderRadius.circular(Rad.xs)),
+                  child:
+                      const Icon(Icons.folder_outlined, size: 20, color: kInk),
+                ),
+                const SizedBox(width: Sp.x16),
+                Expanded(
                     child: Text(folder.name,
-                        style: Ty.headline,
+                        style:
+                            Ty.headline.copyWith(fontWeight: FontWeight.w500),
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis),
-                  ),
-                  const SizedBox(width: Sp.x8),
-                  Text('$count', style: Ty.subhead),
-                  const SizedBox(width: Sp.x4),
-                  const Icon(Icons.chevron_right, color: kSub),
-                ],
-              ),
+                        overflow: TextOverflow.ellipsis)),
+                const SizedBox(width: Sp.x8),
+                Text('$count',
+                    style: Ty.subhead.copyWith(
+                        fontFeatures: const [FontFeature.tabularFigures()])),
+                const SizedBox(width: Sp.x4),
+                const Icon(Icons.chevron_right, color: kSub, size: 20),
+              ],
             ),
           ),
         ),

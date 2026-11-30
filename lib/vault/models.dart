@@ -19,7 +19,7 @@ class VaultItem {
   final bool isVideo;
   final int size;
   final String hash;
-  final int added;
+  int added;
   final int durMs;
   String? folder;
 

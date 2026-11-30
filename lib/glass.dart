@@ -194,7 +194,8 @@ Future<T?> showGlassSheet<T>({
 }) {
   return showModalBottomSheet<T>(
     context: context,
-    isScrollControlled: isScrollControlled,
+    isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.transparent,
     elevation: 0,
     showDragHandle: false,
@@ -222,7 +223,7 @@ Future<T?> showGlassSheet<T>({
                       borderRadius: BorderRadius.circular(2)),
                 ),
                 const SizedBox(height: 10),
-                Flexible(child: builder(ctx)),
+                Flexible(child: SingleChildScrollView(child: builder(ctx))),
               ],
             ),
           ),

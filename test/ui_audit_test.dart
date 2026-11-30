@@ -9,7 +9,9 @@ import 'package:tictactoe/game/game_screen.dart';
 import 'package:tictactoe/game/painters.dart';
 import 'package:tictactoe/splash.dart';
 import 'package:tictactoe/ui.dart';
+import 'package:tictactoe/vault/about_screen.dart';
 import 'package:tictactoe/vault/duplicates_screen.dart';
+import 'package:tictactoe/vault/files_screen.dart';
 import 'package:tictactoe/vault/folder_screen.dart';
 import 'package:tictactoe/vault/models.dart';
 import 'package:tictactoe/vault/pin_screen.dart';
@@ -17,6 +19,7 @@ import 'package:tictactoe/vault/settings_screen.dart';
 import 'package:tictactoe/vault/transfer_screens.dart';
 import 'package:tictactoe/vault/vault_screen.dart';
 import 'package:tictactoe/vault/viewer.dart';
+import 'package:tictactoe/vault/widgets.dart';
 
 const MethodChannel _native = MethodChannel('com.lucenq.tictactoe/native');
 
@@ -153,6 +156,8 @@ void _seed() {
         folder: 'files'),
     mk(23, 'archive.zip', 'application/zip', folder: 'files', size: 98000000),
     mk(24, 'noextension', 'application/octet-stream', folder: 'files'),
+    mk(26, 'Receipt in another folder.pdf', 'application/pdf',
+        folder: 'f1', size: 700000),
     mk(25, 'IMG_dup.jpg', 'image/jpeg',
         folder: 'pictures', size: 123456 - 25 + 1),
   ];
@@ -269,7 +274,10 @@ void main() {
     'settings': () => const SettingsScreen(),
     'vault': () => const VaultScreen(),
     'folder': () => const FolderScreen(folderId: 'pictures'),
+    'folder-videos': () => const FolderScreen(folderId: 'videos'),
     'folder-files': () => const FolderScreen(folderId: 'files'),
+    'files': () => const FilesScreen(),
+    'about': () => const AboutScreen(),
     'folder-empty': () => const FolderScreen(folderId: 'empty'),
     'duplicates': () => const DuplicatesScreen(),
     'intruder': () => const IntruderLogScreen(),
@@ -290,8 +298,14 @@ void main() {
     Size(360, 740),
     Size(411, 891),
     Size(600, 960),
+    Size(768, 1024),
     Size(800, 500),
     Size(1280, 720),
+    // very short windows and landscape phones
+    Size(480, 320),
+    Size(640, 360),
+    Size(900, 280),
+    Size(1024, 600),
   ];
 
   group('layout audit', () {
@@ -305,8 +319,12 @@ void main() {
             await tester.pumpWidget(_app(e.value(), scale));
             await tester.pump(const Duration(milliseconds: 1600));
             await tester.pump(const Duration(milliseconds: 600));
-            expect(tester.takeException(), isNull,
-                reason: 'overflow or exception on ${e.key}');
+            final ex = tester.takeException();
+            if (ex != null) {
+              debugPrint(
+                  'EXC ${e.key}: ${ex is FlutterError ? ex.diagnostics.map((d) => d.toStringDeep()).join(' | ') : ex}');
+            }
+            expect(ex, isNull, reason: 'overflow or exception on ${e.key}');
 
             for (final b
                 in tester.widgetList<IconButton>(find.byType(IconButton))) {
@@ -321,7 +339,8 @@ void main() {
             }
             // nothing cut off: every visible text stays inside the window horizontally; fixed (non-scrolling)
             // screens must also fit vertically
-            final fixed = e.key.startsWith('pin') || e.key == 'game';
+            final fixed = (e.key.startsWith('pin') || e.key == 'game') &&
+                size.height >= 520;
             for (final f in find.byType(Text).evaluate()) {
               final r = tester.getRect(find.byWidget(f.widget));
               expect(r.left >= -1 && r.right <= size.width + 1, isTrue,
@@ -334,6 +353,44 @@ void main() {
               }
             }
           });
+        }
+      }
+    }
+  });
+
+  group('dimension sweep (every width x every height, text scale 1.0 and 1.5)',
+      () {
+    final sweep = <String, Widget Function()>{
+      'vault': () => const VaultScreen(),
+      'photos': () => const FolderScreen(folderId: 'pictures'),
+      'files': () => const FilesScreen(),
+      'about': () => const AboutScreen(),
+      'settings': () => const SettingsScreen(),
+      'export': () => const ExportScreen(),
+      'import': () => const ImportScreen(),
+      'duplicates': () => const DuplicatesScreen(),
+      'pin': () => const PinScreen(mode: PinMode.unlock),
+      'game': () => const GameScreen(),
+    };
+    const widths = <double>[280, 320, 360, 411, 480, 600, 768, 1024, 1366];
+    const heights = <double>[260, 320, 400, 480, 568, 700, 900, 1200];
+    for (final e in sweep.entries) {
+      for (final w in widths) {
+        for (final h in heights) {
+          for (final scale in <double>[1.0, 1.5]) {
+            testWidgets('${e.key} ${w.toInt()}x${h.toInt()} x$scale',
+                (tester) async {
+              _size(tester, Size(w, h));
+              await tester.pumpWidget(_app(e.value(), scale));
+              await tester.pump(const Duration(milliseconds: 1200));
+              await tester.pump(const Duration(milliseconds: 600));
+              final ex = tester.takeException();
+              if (ex != null) debugPrint('EXC ${e.key} ${w}x$h x$scale: $ex');
+              expect(ex, isNull,
+                  reason:
+                      'overflow or exception on ${e.key} at ${w}x$h text x$scale');
+            });
+          }
         }
       }
     }
@@ -443,42 +500,252 @@ void main() {
     });
 
     testWidgets(
-        'vault home lists folders by name and count only: no thumbnails',
+        'vault home: three hero tiles always visible with counts, storage line, grouped folders, no thumbnails',
         (tester) async {
-      _size(tester, const Size(360, 740));
+      _size(tester, const Size(360, 900));
       await tester.pumpWidget(_app(const VaultScreen(), 1));
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('Pictures'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 900));
+      for (final k in ['hero-photos', 'hero-videos', 'hero-files']) {
+        expect(find.byKey(ValueKey(k)), findsOneWidget);
+      }
+      expect(find.text('Photos'), findsOneWidget);
       expect(find.text('Videos'), findsOneWidget);
       expect(find.text('Files'), findsOneWidget);
-      expect(find.byType(Image), findsNothing);
-      expect(find.text('7'), findsOneWidget, reason: 'Pictures holds 7 files');
+      expect(
+          find.descendant(
+              of: find.byKey(const ValueKey('hero-photos')),
+              matching: find.text('7')),
+          findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byKey(const ValueKey('hero-videos')),
+              matching: find.text('1')),
+          findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byKey(const ValueKey('hero-files')),
+              matching: find.text('5')),
+          findsOneWidget);
+      expect(find.textContaining('encrypted on this phone'), findsOneWidget);
+      expect(find.text('FOLDERS'), findsOneWidget);
+      expect(find.textContaining('A very long folder name'), findsOneWidget);
+      expect(find.byTooltip('New Folder'), findsOneWidget);
+      expect(find.text('Add'), findsOneWidget);
+      expect(find.byType(Image), findsNothing,
+          reason: 'no thumbnails on the home screen');
+      expect(find.byType(LinearProgressIndicator), findsOneWidget,
+          reason: 'thin storage line');
     });
 
     testWidgets(
-        'folder: placeholder tiles show name and size; long-press menu has Share; Select shows the action bar',
+        'vault home: the Files tile is there even when the vault is empty and opens the Files section',
         (tester) async {
-      _size(tester, const Size(360, 740));
-      await tester.pumpWidget(_app(const FolderScreen(folderId: 'files'), 1));
+      _size(tester, const Size(360, 900));
+      session.vault.debugSeed(<VaultItem>[], <VaultFolder>[
+        VaultFolder(id: 'pictures', name: 'Pictures', created: 0),
+        VaultFolder(id: 'videos', name: 'Videos', created: 0),
+        VaultFolder(id: 'files', name: 'Files', created: 0),
+      ]);
+      await tester.pumpWidget(_app(const VaultScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(find.byKey(const ValueKey('hero-files')), findsOneWidget);
+      expect(find.textContaining('No folders yet'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('hero-files')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('No files yet'), findsOneWidget);
+    });
+
+    testWidgets(
+        'gallery: date section headers with counts, All/Photos/Videos filter, 2 px grid',
+        (tester) async {
+      _size(tester, const Size(360, 900));
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final pics =
+          session.vault.items.where((e) => e.folder == 'pictures').toList();
+      for (var i = 0; i < pics.length; i++) {
+        pics[i].added =
+            i < 4 ? now - i : now - const Duration(days: 1).inMilliseconds - i;
+      }
+      await tester
+          .pumpWidget(_app(const FolderScreen(folderId: 'pictures'), 1));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Photos'), findsNWidgets(2),
+          reason: 'title + segmented label');
+      expect(find.textContaining('7 items · newest first'), findsOneWidget);
+      expect(find.text('Today'), findsOneWidget);
+      expect(find.text('Yesterday'), findsOneWidget);
+      expect(find.text('4'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
+      final grid = tester.widget<SliverGrid>(find.byType(SliverGrid).first);
+      final d = grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      expect((d.mainAxisSpacing, d.crossAxisSpacing, d.crossAxisCount),
+          (2.0, 2.0, 3));
+      await tester.tap(find.text('Videos'));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('notes.docx'), findsOneWidget);
-      expect(find.text('PDF'), findsOneWidget);
-      expect(find.textContaining('MB'), findsWidgets);
-      await tester.longPress(find.text('notes.docx'));
-      await tester.pumpAndSettle();
-      expect(find.text('Share'), findsOneWidget);
-      expect(find.text('Move to folder'), findsOneWidget);
-      expect(find.text('Restore to gallery'), findsOneWidget);
-      await tester.tapAt(const Offset(180, 40)); // dismiss
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Select'));
+      expect(find.text('No videos here'), findsOneWidget);
+      await tester.tap(find.text('All'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Today'), findsOneWidget);
+    });
+
+    testWidgets(
+        'gallery: selection bar (Share, Move, More, Add) and drag-to-select',
+        (tester) async {
+      _size(tester, const Size(411, 900));
+      await tester
+          .pumpWidget(_app(const FolderScreen(folderId: 'pictures'), 1));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.tap(find.widgetWithText(TextButton, 'Select').last);
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('notes.docx'));
+      final tiles = find.byType(ThumbTile);
+      await tester.tap(tiles.at(0));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('1 selected'), findsOneWidget);
       expect(find.text('Share'), findsOneWidget);
       expect(find.text('Move'), findsOneWidget);
-      expect(find.text('Delete'), findsOneWidget);
+      expect(find.text('More'), findsOneWidget);
+      expect(find.text('Add'), findsOneWidget);
+      final g = await tester.startGesture(tester.getCenter(tiles.at(1)));
+      await tester.pump(const Duration(milliseconds: 700));
+      await g.moveTo(tester.getCenter(tiles.at(2)));
+      await tester.pump(const Duration(milliseconds: 100));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('3 selected'), findsOneWidget);
+      await tester.tap(find.byTooltip('Cancel selection'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('3 selected'), findsNothing);
+    });
+
+    testWidgets('gallery: long-press menu on a tile has Share', (tester) async {
+      _size(tester, const Size(360, 900));
+      await tester
+          .pumpWidget(_app(const FolderScreen(folderId: 'pictures'), 1));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.longPress(find.byType(ThumbTile).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Share'), findsOneWidget);
+      expect(find.text('Move to folder'), findsOneWidget);
+      expect(find.text('Restore to gallery'), findsOneWidget);
+    });
+
+    testWidgets(
+        'files: lists every non-media file from every folder, with size and date; overflow menu',
+        (tester) async {
+      _size(tester, const Size(360, 900));
+      await tester.pumpWidget(_app(const FilesScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Files'), findsOneWidget);
+      expect(find.textContaining('5 documents'), findsOneWidget);
+      expect(find.text('notes.docx'), findsOneWidget);
+      expect(find.text('Receipt in another folder.pdf'), findsOneWidget,
+          reason: 'non-media imported anywhere appears here');
+      expect(find.text('PDF'), findsWidgets);
+      expect(find.byTooltip('More'), findsWidgets);
+      await tester.tap(find.byTooltip('More').first);
+      await tester.pumpAndSettle();
+      for (final t in ['Share', 'Move', 'Rename', 'Delete']) {
+        expect(find.text(t), findsOneWidget, reason: t);
+      }
+    });
+
+    testWidgets('files: filter chips All / PDF / Docs / Other and search',
+        (tester) async {
+      _size(tester, const Size(411, 900));
+      await tester.pumpWidget(_app(const FilesScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 600));
+      Finder chip(String t) => find.widgetWithText(AnimatedContainer, t);
+      for (final c in ['All', 'PDF', 'Docs', 'Other']) {
+        expect(chip(c), findsOneWidget, reason: c);
+      }
+      await tester.tap(chip('PDF'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('notes.docx'), findsNothing);
+      expect(find.text('Receipt in another folder.pdf'), findsOneWidget);
+      await tester.tap(chip('Docs'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('notes.docx'), findsOneWidget);
+      expect(find.text('archive.zip'), findsNothing);
+      await tester.tap(chip('Other'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('archive.zip'), findsOneWidget);
+      expect(find.text('noextension'), findsOneWidget);
+      expect(find.text('notes.docx'), findsNothing);
+      await tester.tap(chip('All'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.enterText(find.byType(TextField), 'NOTES');
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('notes.docx'), findsOneWidget);
+      expect(find.text('archive.zip'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'zzzz');
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('No matches'), findsOneWidget);
+    });
+
+    testWidgets(
+        'files: selection mode shows Share / Move / Delete and Add Files',
+        (tester) async {
+      _size(tester, const Size(411, 900));
+      await tester.pumpWidget(_app(const FilesScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.tap(find.widgetWithText(TextButton, 'Select'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('notes.docx'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('1 selected'), findsOneWidget);
+      for (final t in ['Share', 'Move', 'Delete', 'Add Files']) {
+        expect(find.text(t), findsOneWidget, reason: t);
+      }
+    });
+
+    testWidgets(
+        'about: cinematic page with the exact copy, credits and the real version',
+        (tester) async {
+      _size(tester, const Size(360, 900));
+      await tester.pumpWidget(_app(const AboutScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 2500));
+      bool rich(String s) =>
+          find.textContaining(s, findRichText: true).evaluate().isNotEmpty;
+      expect(rich('It’s a game.'), isTrue);
+      expect(rich('Until you hold'), isTrue);
+      expect(rich('the middle.'), isTrue);
+      expect(find.text('No cloud. No account. No questions.'), findsOneWidget);
+      expect(find.text('What you put here, stays here.'), findsOneWidget);
+      expect(find.text('CONCEPTUALIZED BY'), findsOneWidget);
+      expect(find.text('Ayush'), findsOneWidget);
+      expect(rich('A product by'), isTrue);
+      expect(rich('Lucenq'), isTrue);
+      expect(find.text('VERSION $kFallbackVersion'), findsOneWidget);
+      expect(find.byTooltip('Back'), findsOneWidget);
+      expect(find.byType(CustomPaint), findsWidgets);
+    });
+
+    testWidgets(
+        'about: honours reduced motion (content visible on the first frame)',
+        (tester) async {
+      _size(tester, const Size(360, 900));
+      await tester.pumpWidget(MediaQuery(
+          data: const MediaQueryData(
+              size: Size(360, 900), disableAnimations: true),
+          child: _app(const AboutScreen(), 1)));
+      await tester.pump();
+      final ops = tester
+          .widgetList<Opacity>(find.byType(Opacity))
+          .map((o) => o.opacity)
+          .toList();
+      expect(ops.every((o) => o == 1), isTrue,
+          reason: 'no fade when animations are disabled');
+    });
+
+    testWidgets('settings About row opens the About page', (tester) async {
+      _size(tester, const Size(360, 1800));
+      await tester.pumpWidget(_app(const SettingsScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('About'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(find.text('CONCEPTUALIZED BY'), findsOneWidget);
     });
 
     testWidgets(
@@ -609,7 +876,7 @@ void main() {
       await tester.enterText(find.byType(TextField).last, 'Tr0ub4dor&3xyz');
       await tester.pump();
       expect(btn().onPressed, isNull, reason: 'no destination yet');
-      expect(find.textContaining('13 files'), findsOneWidget);
+      expect(find.textContaining('14 files'), findsOneWidget);
     });
 
     testWidgets('export shows the resume card for an unfinished export',

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../design.dart';
+import '../format.dart';
 import '../ui.dart';
 import 'actions.dart';
 import 'busy_overlay.dart';
@@ -12,7 +14,33 @@ import 'vault_screen.dart';
 import 'viewer.dart';
 import 'widgets.dart';
 
-/// Inside a folder: thumbnail grid, selection mode, file actions.
+/// Display title of a folder (the built-in "Pictures" folder is the "Photos" tile).
+String folderTitle(VaultFolder? f) =>
+    f == null ? 'Folder' : (f.id == kPicturesFolder ? 'Photos' : f.name);
+
+class DaySection {
+  DaySection(this.label, this.items);
+  final String label;
+  final List<VaultItem> items;
+}
+
+/// Groups newest-first items into Today / Yesterday / dated sections.
+List<DaySection> groupByDay(List<VaultItem> items, {DateTime? now}) {
+  final out = <DaySection>[];
+  String? key;
+  for (final it in items) {
+    final d = DateTime.fromMillisecondsSinceEpoch(it.added);
+    final k = '${d.year}-${d.month}-${d.day}';
+    if (k != key) {
+      key = k;
+      out.add(DaySection(dayLabel(it.added, now: now), <VaultItem>[]));
+    }
+    out.last.items.add(it);
+  }
+  return out;
+}
+
+/// Gallery: large title, All / Photos / Videos, edge-to-edge grid with day headers, selection with drag-to-select.
 class FolderScreen extends StatefulWidget {
   const FolderScreen({super.key, required this.folderId});
   final String folderId;
@@ -24,6 +52,8 @@ class FolderScreen extends StatefulWidget {
 class _FolderScreenState extends State<FolderScreen> {
   final Set<String> _sel = <String>{};
   bool _selecting = false;
+  int _seg = 0;
+  bool _dragValue = true;
 
   VaultFolder? get _folder => session.vault.folderById(widget.folderId);
 
@@ -31,14 +61,6 @@ class _FolderScreenState extends State<FolderScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       if (!_sel.remove(id)) _sel.add(id);
-      if (_sel.isEmpty) _selecting = false;
-    });
-  }
-
-  void _startSelect(String id) {
-    setState(() {
-      _selecting = true;
-      _sel.add(id);
     });
   }
 
@@ -53,9 +75,39 @@ class _FolderScreenState extends State<FolderScreen> {
   }
 
   Future<void> _run(Future<bool> Function(List<String> ids) f) async {
-    final ids = _sel.toList();
-    final ok = await f(ids);
+    final ok = await f(_sel.toList());
     if (ok && mounted) _exitSelect();
+  }
+
+  void _beginDrag(VaultItem it) {
+    setState(() {
+      if (_sel.contains(it.id)) {
+        _dragValue = false;
+        _sel.remove(it.id);
+      } else {
+        _dragValue = true;
+        _sel.add(it.id);
+      }
+    });
+  }
+
+  void _drag(Offset global) {
+    final r = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(r, global, View.of(context).viewId);
+    for (final e in r.path) {
+      final t = e.target;
+      if (t is RenderMetaData &&
+          t.metaData is String &&
+          (t.metaData as String).startsWith('tile:')) {
+        final id = (t.metaData as String).substring(5);
+        final has = _sel.contains(id);
+        if (has != _dragValue) {
+          HapticFeedback.selectionClick();
+          setState(() => _dragValue ? _sel.add(id) : _sel.remove(id));
+        }
+        return;
+      }
+    }
   }
 
   Future<void> _folderMenu() async {
@@ -92,6 +144,45 @@ class _FolderScreenState extends State<FolderScreen> {
     }
   }
 
+  Future<void> _more() async {
+    final a = await showGlassSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: Sp.x12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SheetTitle('${_sel.length} selected'),
+              SheetRow(
+                  icon: Icons.unarchive_outlined,
+                  label: 'Restore to gallery',
+                  onTap: () => Navigator.pop(ctx, 'restore')),
+              SheetRow(
+                  icon: Icons.delete_outline,
+                  label: 'Delete',
+                  destructive: true,
+                  onTap: () => Navigator.pop(ctx, 'delete')),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (a == null || !mounted) return;
+    await _run((ids) => a == 'restore'
+        ? restoreItemsFlow(context, ids)
+        : deleteItemsFlow(context, ids));
+  }
+
+  List<VaultItem> _filtered() {
+    final all = session.vault.itemsIn(widget.folderId);
+    return switch (_seg) {
+      1 => all.where((e) => e.kind == FileKind.image).toList(),
+      2 => all.where((e) => e.kind == FileKind.video).toList(),
+      _ => all,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final vault = session.vault;
@@ -101,6 +192,7 @@ class _FolderScreenState extends State<FolderScreen> {
         if (!didPop && _selecting) _exitSelect();
       },
       child: Scaffold(
+        backgroundColor: kPaper,
         body: Stack(
           children: [
             SafeArea(
@@ -109,48 +201,13 @@ class _FolderScreenState extends State<FolderScreen> {
                 listenable: vault,
                 builder: (context, _) {
                   final f = _folder;
-                  final list = vault.itemsIn(widget.folderId);
+                  final total = vault.itemsIn(widget.folderId);
+                  final list = _filtered();
                   _sel.removeWhere((id) => vault.byId(id) == null);
                   return Column(
                     children: [
-                      VTopBar(
-                        title: _selecting
-                            ? '${_sel.length} selected'
-                            : (f?.name ?? 'Folder'),
-                        subtitle: _selecting
-                            ? null
-                            : '${list.length} ${list.length == 1 ? 'file' : 'files'}',
-                        onBack: _selecting
-                            ? _exitSelect
-                            : () => Navigator.of(context).pop(),
-                        actions: [
-                          if (_selecting) ...[
-                            TextButton(
-                              onPressed: () => setState(() {
-                                if (_sel.length == list.length) {
-                                  _exitSelect();
-                                } else {
-                                  _sel.addAll(list.map((e) => e.id));
-                                }
-                              }),
-                              child: Text(
-                                  _sel.length == list.length ? 'None' : 'All'),
-                            ),
-                          ] else ...[
-                            if (list.isNotEmpty)
-                              TextButton(
-                                  onPressed: () =>
-                                      setState(() => _selecting = true),
-                                  child: const Text('Select')),
-                            if (f != null && !isBuiltinFolder(f.id))
-                              IconButton(
-                                  onPressed: _folderMenu,
-                                  tooltip: 'Folder options',
-                                  icon: const Icon(Icons.more_horiz)),
-                          ],
-                        ],
-                      ),
-                      Expanded(child: list.isEmpty ? _empty() : _grid(list)),
+                      _topBar(f, total.length, list),
+                      Expanded(child: _body(f, total.length, list)),
                     ],
                   );
                 },
@@ -162,10 +219,7 @@ class _FolderScreenState extends State<FolderScreen> {
               bottom: 0,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                children: [
-                  const RestoreBanner(),
-                  if (_selecting) _selectionBar() else _addBar(),
-                ],
+                children: [const RestoreBanner(), _bar()],
               ),
             ),
             const BusyOverlay(),
@@ -175,48 +229,169 @@ class _FolderScreenState extends State<FolderScreen> {
     );
   }
 
-  Widget _empty() => EmptyState(
-        icon: Icons.photo_library_outlined,
-        title: 'Nothing here yet',
-        message:
-            'Add photos, videos or any file. They’re encrypted the moment they arrive.',
-        actionLabel: 'Add Files',
-        onAction: () => addFlow(context, folderId: widget.folderId),
-      );
+  Widget _topBar(VaultFolder? f, int count, List<VaultItem> list) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Sp.gutter, Sp.x8, Sp.gutter, Sp.x4),
+      child: Row(
+        children: [
+          if (_selecting)
+            GlassIconButton(
+                icon: Icons.close,
+                tooltip: 'Cancel selection',
+                onPressed: _exitSelect)
+          else
+            RoundBack(onTap: () => Navigator.of(context).pop()),
+          Expanded(
+            child: _selecting
+                ? Center(
+                    child: Text('${_sel.length} selected',
+                        style: Ty.headline.copyWith(fontFeatures: const [
+                          FontFeature.tabularFigures()
+                        ])))
+                : const SizedBox.shrink(),
+          ),
+          if (_selecting)
+            TextButton(
+              onPressed: () => setState(() {
+                if (_sel.length == list.length) {
+                  _sel.clear();
+                } else {
+                  _sel.addAll(list.map((e) => e.id));
+                }
+              }),
+              child: Text(_sel.length == list.length ? 'None' : 'All'),
+            )
+          else ...[
+            if (f != null && !isBuiltinFolder(f.id))
+              IconButton(
+                  onPressed: _folderMenu,
+                  tooltip: 'Folder options',
+                  icon: const Icon(Icons.more_horiz)),
+            if (count > 0)
+              TextButton(
+                  onPressed: () => setState(() => _selecting = true),
+                  child: const Text('Select')),
+          ],
+        ],
+      ),
+    );
+  }
 
-  Widget _grid(List<VaultItem> list) {
+  Widget _body(VaultFolder? f, int count, List<VaultItem> list) {
+    final title = folderTitle(f);
+    final sections = groupByDay(list);
     return LayoutBuilder(
       builder: (context, c) {
-        final cols = gridColumns(c.maxWidth);
+        final cols = gridColumns(c.maxWidth, target: 124);
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1100),
-            child: GridView.builder(
-              padding: EdgeInsets.fromLTRB(Sp.x12, Sp.x4, Sp.x12,
-                  120 + MediaQuery.paddingOf(context).bottom),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: cols,
-                mainAxisSpacing: Sp.x8,
-                crossAxisSpacing: Sp.x8,
-              ),
-              addAutomaticKeepAlives: false,
-              addRepaintBoundaries: false,
-              itemCount: list.length,
-              itemBuilder: (context, i) {
-                final it = list[i];
-                return ThumbTile(
-                  key: ValueKey(it.id),
-                  item: it,
-                  selecting: _selecting,
-                  selected: _sel.contains(it.id),
-                  onTap: () => _selecting ? _toggle(it.id) : _open(list, i),
-                  onLongPress: () => _selecting
-                      ? _toggle(it.id)
-                      : showItemMenu(context, it,
-                          onOpen: () => _open(list, i),
-                          onSelect: () => _startSelect(it.id)),
-                );
-              },
+            child: CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                    child: LargeTitle(
+                        title: title,
+                        subtitle:
+                            '$count ${count == 1 ? 'item' : 'items'} · newest first')),
+                if (count > 0)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                          Sp.gutter, Sp.x4, Sp.gutter, Sp.x8),
+                      child: PaperSegmented(
+                          labels: const ['All', 'Photos', 'Videos'],
+                          index: _seg,
+                          onChanged: (v) => setState(() => _seg = v)),
+                    ),
+                  ),
+                if (count == 0)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: EmptyState(
+                      icon: Icons.photo_library_outlined,
+                      title: 'Nothing here yet',
+                      message:
+                          'Add photos, videos or any file. They’re encrypted the moment they arrive.',
+                      actionLabel: 'Add Files',
+                      onAction: () =>
+                          addFlow(context, folderId: widget.folderId),
+                    ),
+                  )
+                else if (list.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: EmptyState(
+                      icon: _seg == 2
+                          ? Icons.movie_outlined
+                          : Icons.image_outlined,
+                      title: _seg == 2 ? 'No videos here' : 'No photos here',
+                      message: 'Try another filter.',
+                    ),
+                  )
+                else
+                  for (final s in sections) ...[
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                            Sp.gutter, Sp.x16, Sp.gutter, Sp.x8),
+                        child: Row(
+                          children: [
+                            Expanded(
+                                child: Text(s.label,
+                                    style: Ty.callout
+                                        .copyWith(fontWeight: FontWeight.w600),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis)),
+                            Text('${s.items.length}',
+                                style: Ty.footnote.copyWith(
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures()
+                                    ])),
+                          ],
+                        ),
+                      ),
+                    ),
+                    SliverGrid(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: cols,
+                          mainAxisSpacing: 2,
+                          crossAxisSpacing: 2),
+                      delegate: SliverChildBuilderDelegate(
+                        (context, i) {
+                          final it = s.items[i];
+                          return ThumbTile(
+                            key: ValueKey(it.id),
+                            item: it,
+                            radius: 0,
+                            heroTag: it.hasThumb ? 'item-${it.id}' : null,
+                            selecting: _selecting,
+                            selected: _sel.contains(it.id),
+                            onTap: () => _selecting
+                                ? _toggle(it.id)
+                                : _open(list, list.indexOf(it)),
+                            onLongPress: () => _selecting
+                                ? _beginDrag(it)
+                                : showItemMenu(context, it,
+                                    onOpen: () => _open(list, list.indexOf(it)),
+                                    onSelect: () {
+                                      setState(() {
+                                        _selecting = true;
+                                        _sel.add(it.id);
+                                      });
+                                    }),
+                            onDragMove: _selecting ? _drag : null,
+                          );
+                        },
+                        childCount: s.items.length,
+                        addAutomaticKeepAlives: false,
+                        addRepaintBoundaries: false,
+                      ),
+                    ),
+                  ],
+                SliverToBoxAdapter(
+                    child: SizedBox(
+                        height: 120 + MediaQuery.paddingOf(context).bottom)),
+              ],
             ),
           ),
         );
@@ -224,65 +399,47 @@ class _FolderScreenState extends State<FolderScreen> {
     );
   }
 
-  Widget _addBar() {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(Sp.gutter, 0, Sp.gutter,
-          Sp.x16 + MediaQuery.paddingOf(context).bottom),
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: PillButton(
-            label: 'Add Files',
-            width: 150,
-            onPressed: () => addFlow(context, folderId: widget.folderId)),
-      ),
-    );
-  }
-
-  Widget _selectionBar() {
-    final has = _sel.isNotEmpty;
-    Widget b(IconData i, String t, VoidCallback? f) => Expanded(
-          child: InkWell(
-            onTap: has ? f : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: Sp.x8),
-              child: Opacity(
-                opacity: has ? 1 : 0.35,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(i, size: 24, color: kInk),
-                    const SizedBox(height: Sp.x2),
-                    Text(t,
-                        style: Ty.caption.copyWith(color: kInk),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-    return GlassBar(
-      child: Row(
+  Widget _bar() {
+    if (_selecting) {
+      final has = _sel.isNotEmpty;
+      return FloatingGlassBar(
         children: [
-          b(
-              Icons.ios_share,
-              'Share',
-              () => _run((ids) async {
-                    await shareItemsFlow(context, ids);
-                    return false;
-                  })),
-          b(
-              Icons.drive_file_move_outline,
-              'Move',
-              () => _run(
-                  (ids) => moveItemsFlow(context, ids, from: widget.folderId))),
-          b(Icons.unarchive_outlined, 'Restore',
-              () => _run((ids) => restoreItemsFlow(context, ids))),
-          b(Icons.delete_outline, 'Delete',
-              () => _run((ids) => deleteItemsFlow(context, ids))),
+          BarAction(
+              label: 'Share',
+              icon: Icons.ios_share,
+              onTap: has
+                  ? () => _run((ids) async {
+                        await shareItemsFlow(context, ids);
+                        return false;
+                      })
+                  : null),
+          BarAction(
+              label: 'Move',
+              icon: Icons.drive_file_move_outline,
+              onTap: has
+                  ? () => _run((ids) =>
+                      moveItemsFlow(context, ids, from: widget.folderId))
+                  : null),
+          BarAction(
+              label: 'More', icon: Icons.more_horiz, onTap: has ? _more : null),
+          BarPrimary(
+              label: 'Add',
+              onTap: () => addFlow(context, folderId: widget.folderId)),
         ],
-      ),
+      );
+    }
+    return FloatingGlassBar(
+      children: [
+        BarAction(
+            label: 'Select',
+            icon: Icons.check_circle_outline,
+            onTap: session.vault.countIn(widget.folderId) == 0
+                ? null
+                : () => setState(() => _selecting = true)),
+        BarPrimary(
+            label: 'Add',
+            onTap: () => addFlow(context, folderId: widget.folderId)),
+      ],
     );
   }
 }

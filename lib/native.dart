@@ -263,6 +263,23 @@ class Native {
   static Future<void> setSecure(bool on) =>
       _ch.invokeMethod<void>('setSecure', {'on': on});
 
+  // ---- device info ----
+  static Future<int?> storageFree() async {
+    try {
+      return (await _ch.invokeMethod<num>('storageFree'))?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String?> appVersion() async {
+    try {
+      return await _ch.invokeMethod<String>('appVersion');
+    } catch (_) {
+      return null;
+    }
+  }
+
   // ---- share in (from other apps) ----
   static Future<List<String>> takeShared() async =>
       (await _ch.invokeListMethod<String>('takeShared')) ?? <String>[];

@@ -67,6 +67,7 @@ class _DuplicatesScreenState extends State<DuplicatesScreen> {
   Widget build(BuildContext context) {
     final g = _groups;
     return Scaffold(
+      backgroundColor: kPaper,
       body: Stack(
         children: [
           SafeArea(

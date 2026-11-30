@@ -90,6 +90,7 @@ ClashResolver clashResolver(BuildContext context) {
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, set) => AlertDialog(
+          scrollable: true,
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(Rad.lg)),
           title: const Text('File already exists', style: Ty.headline),
@@ -260,6 +261,7 @@ Future<bool> importFlow(
     await showGlassDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape:
             RoundedRectangleBorder(borderRadius: BorderRadius.circular(Rad.lg)),
         title: const Text('Some files failed', style: Ty.headline),

@@ -300,10 +300,10 @@ void main() {
           [kPicturesFolder, kVideosFolder, kFilesFolder]);
     });
 
-    test('the empty Files folder stays hidden', () async {
+    test('the Files folder is always there, even when empty', () async {
       final v = await open(<Map<String, Object?>>[]);
-      expect(
-          v.visibleFolders.map((f) => f.id), [kPicturesFolder, kVideosFolder]);
+      expect(v.visibleFolders.map((f) => f.id),
+          [kPicturesFolder, kVideosFolder, kFilesFolder]);
     });
   });
 

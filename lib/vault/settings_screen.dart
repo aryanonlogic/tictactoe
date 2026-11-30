@@ -8,6 +8,7 @@ import '../design.dart';
 import '../format.dart';
 import '../native.dart';
 import '../ui.dart';
+import 'about_screen.dart';
 import 'busy_overlay.dart';
 import 'duplicates_screen.dart';
 import 'pin_screen.dart';
@@ -201,24 +202,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  void _about() {
-    showGlassDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(Rad.lg)),
-        title: const Text('Tic Tac Toe', style: Ty.headline),
-        content: const Text(
-          'Version 1.1.0\n\nEverything stays on this device. No internet access, no analytics.',
-          style: Ty.subhead,
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('OK'))
-        ],
-      ),
-    );
-  }
+  void _about() =>
+      Navigator.of(context).push(fadeRoute<void>(const AboutScreen()));
 
   Widget _switch(bool v, ValueChanged<bool> f) => Switch(
         value: v,
@@ -243,6 +228,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: kPaper,
       body: Stack(
         children: [
           SafeArea(
@@ -388,6 +374,7 @@ class _IntruderLogScreenState extends State<IntruderLogScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: kPaper,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(

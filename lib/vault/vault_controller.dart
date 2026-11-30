@@ -106,6 +106,11 @@ class VaultController extends ChangeNotifier {
       fs.add(VaultFolder(id: kVideosFolder, name: 'Videos', created: 0));
       changed = true;
     }
+    // The Files folder always exists (added next to existing data; nothing is moved or rewritten).
+    if (!fs.any((f) => f.id == kFilesFolder)) {
+      _ensureFilesFolder(fs);
+      changed = true;
+    }
     for (final it in its) {
       if (it.folder == null || !fs.any((f) => f.id == it.folder)) {
         if (it.kind != FileKind.image && it.kind != FileKind.video) {
@@ -242,9 +247,7 @@ class VaultController extends ChangeNotifier {
 
   /// Folders for display: built-ins first, then by name. The empty "Files" folder stays hidden until used.
   List<VaultFolder> get visibleFolders {
-    final l = folders
-        .where((f) => f.id != kFilesFolder || countIn(f.id) > 0)
-        .toList();
+    final l = folders.where((f) => true).toList();
     int rank(VaultFolder f) => switch (f.id) {
           kPicturesFolder => 0,
           kVideosFolder => 1,
@@ -257,6 +260,17 @@ class VaultController extends ChangeNotifier {
     });
     return l;
   }
+
+  /// Every non-media file (PDF, documents, anything else), wherever it was filed.
+  List<VaultItem> get documents => items
+      .where((e) => e.kind == FileKind.pdf || e.kind == FileKind.other)
+      .toList();
+
+  int get vaultBytes => items.fold<int>(0, (a, e) => a + e.size);
+
+  /// Custom folders (the built-in Photos / Videos / Files are shown as hero tiles).
+  List<VaultFolder> get customFolders =>
+      visibleFolders.where((f) => !isBuiltinFolder(f.id)).toList();
 
   VaultItem? byId(String id) {
     for (final e in items) {

@@ -158,6 +158,8 @@ class MainActivity : FlutterActivity() {
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         val ctx = applicationContext
         when (call.method) {
+            "storageFree" -> result.success(android.os.StatFs(filesDir.path).availableBytes)
+            "appVersion" -> result.success(try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { null })
             "hasPin" -> result.success(Vaults.hasPin())
             "setPin" -> bg(result) {
                 try { mapOf("ok" to true, "profile" to Vaults.setPin(call.argument<String>("pin")!!)) }
