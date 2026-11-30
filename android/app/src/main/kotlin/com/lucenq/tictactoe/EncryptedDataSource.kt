@@ -6,13 +6,13 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
 import java.io.IOException
-import java.io.InputStream
 
-/** Lets ExoPlayer stream and seek a vault blob (vault://<id>) by decrypting on the fly. Nothing is written to disk. */
+/** Lets ExoPlayer stream and seek a vault file (vault://<id>) by decrypting chunks on the fly. Nothing is written to disk. */
 @androidx.annotation.OptIn(UnstableApi::class)
 class EncryptedDataSource : BaseDataSource(false) {
-    private var stream: InputStream? = null
+    private var blob: Crypto.Blob? = null
     private var currentUri: Uri? = null
+    private var pos = 0L
     private var remaining = 0L
     private var opened = false
 
@@ -20,11 +20,15 @@ class EncryptedDataSource : BaseDataSource(false) {
         currentUri = dataSpec.uri
         transferInitializing(dataSpec)
         val id = dataSpec.uri.host ?: throw IOException("bad vault uri")
-        val f = VaultCrypto.blobFile(id)
-        val total = VaultCrypto.plainSize(f)
-        if (dataSpec.position > total) throw IOException("position out of range")
-        stream = VaultCrypto.openDecrypted(f, dataSpec.position)
-        val available = total - dataSpec.position
+        val b = try {
+            Vaults.profile.open(Vaults.key(), id)
+        } catch (e: Exception) {
+            throw IOException(e)
+        }
+        blob = b
+        if (dataSpec.position > b.size) throw IOException("position out of range")
+        pos = dataSpec.position
+        val available = b.size - pos
         remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) minOf(dataSpec.length, available) else available
         opened = true
         transferStarted(dataSpec)
@@ -35,8 +39,13 @@ class EncryptedDataSource : BaseDataSource(false) {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         val toRead = if (remaining < length) remaining.toInt() else length
-        val n = stream!!.read(buffer, offset, toRead)
-        if (n == -1) return C.RESULT_END_OF_INPUT
+        val n = try {
+            blob!!.readAt(pos, buffer, offset, toRead)
+        } catch (e: TamperException) {
+            throw IOException(e)
+        }
+        if (n <= 0) return C.RESULT_END_OF_INPUT
+        pos += n
         remaining -= n
         bytesTransferred(n)
         return n
@@ -46,9 +55,9 @@ class EncryptedDataSource : BaseDataSource(false) {
 
     override fun close() {
         try {
-            stream?.close()
+            blob?.close()
         } finally {
-            stream = null
+            blob = null
             if (opened) {
                 opened = false
                 transferEnded()

@@ -56,7 +56,10 @@ int _minimax(List<Mark> b, bool aiTurn, Mark ai, int depth) {
 }
 
 int randomMove(List<Mark> b, Random r) {
-  final empty = <int>[for (var i = 0; i < 9; i++) if (b[i] == Mark.none) i];
+  final empty = <int>[
+    for (var i = 0; i < 9; i++)
+      if (b[i] == Mark.none) i
+  ];
   return empty[r.nextInt(empty.length)];
 }
 

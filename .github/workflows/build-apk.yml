@@ -62,7 +62,7 @@ jobs:
         run: >
           flutter build apk --release --split-per-abi
           --obfuscate --split-debug-info=build/symbols
-          --build-number=${{ github.run_number }}
+          --build-number=$((100 + ${{ github.run_number }}))
 
       - name: Verify the APKs (signed with your key, no internet permission)
         run: |
@@ -71,6 +71,10 @@ jobs:
           for f in build/app/outputs/flutter-apk/*-release.apk; do
             echo "== $f"
             "$APKSIGNER" verify --print-certs "$f" | tee /tmp/certs.txt
+            if ! grep -qi "fe0c6d5d043b1b9bbe51440ad3672015397957268795f7079ec80e1194d38b82" /tmp/certs.txt; then
+              echo "::error::$f is not signed with the original release identity; it would not update the installed app"
+              exit 1
+            fi
             if grep -qi "Android Debug" /tmp/certs.txt; then
               echo "::error::$f is signed with the debug key"
               exit 1

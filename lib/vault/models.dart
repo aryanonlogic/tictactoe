@@ -1,3 +1,5 @@
+enum FileKind { image, video, pdf, other }
+
 class VaultItem {
   VaultItem({
     required this.id,
@@ -20,6 +22,26 @@ class VaultItem {
   final int added;
   final int durMs;
   String? folder;
+
+  FileKind get kind {
+    if (isVideo || mime.startsWith('video/')) return FileKind.video;
+    if (mime.startsWith('image/')) return FileKind.image;
+    if (mime == 'application/pdf' || name.toLowerCase().endsWith('.pdf')) {
+      return FileKind.pdf;
+    }
+    return FileKind.other;
+  }
+
+  bool get isImage => kind == FileKind.image;
+  bool get isPdf => kind == FileKind.pdf;
+  bool get hasThumb => kind == FileKind.image || kind == FileKind.video;
+
+  /// Upper-case extension for the file-type tile ("PDF", "DOCX"), or an empty string.
+  String get ext {
+    final i = name.lastIndexOf('.');
+    if (i < 0 || i == name.length - 1 || name.length - i > 6) return '';
+    return name.substring(i + 1).toUpperCase();
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
@@ -53,7 +75,8 @@ class VaultFolder {
   String name;
   final int created;
 
-  Map<String, dynamic> toJson() => <String, dynamic>{'id': id, 'name': name, 'created': created};
+  Map<String, dynamic> toJson() =>
+      <String, dynamic>{'id': id, 'name': name, 'created': created};
 
   factory VaultFolder.fromJson(Map<String, dynamic> j) => VaultFolder(
         id: j['id'] as String,
@@ -82,5 +105,38 @@ class ImportReport {
 /// Built-in folders. Imports are filed here automatically (photos/GIFs -> Pictures, videos -> Videos).
 const String kPicturesFolder = 'pictures';
 const String kVideosFolder = 'videos';
+const String kFilesFolder = 'files';
 
-bool isBuiltinFolder(String id) => id == kPicturesFolder || id == kVideosFolder;
+bool isBuiltinFolder(String id) =>
+    id == kPicturesFolder || id == kVideosFolder || id == kFilesFolder;
+
+/// Default folder for a file by type.
+String defaultFolderFor(VaultItem it) => switch (it.kind) {
+      FileKind.video => kVideosFolder,
+      FileKind.image => kPicturesFolder,
+      _ => kFilesFolder,
+    };
+
+/// What to do when a file with the same name already exists in the target folder.
+enum ClashChoice { replace, keepBoth, skip }
+
+class DupGroup {
+  DupGroup(this.hash, this.size, this.items);
+  final String hash;
+  final int size;
+  final List<VaultItem> items;
+}
+
+/// "name.ext" -> "name (2).ext", first free number.
+String uniqueName(String name, Set<String> taken) {
+  final lower = taken.map((e) => e.toLowerCase()).toSet();
+  if (!lower.contains(name.toLowerCase())) return name;
+  final dot = name.lastIndexOf('.');
+  final hasExt = dot > 0 && name.length - dot <= 6;
+  final base = hasExt ? name.substring(0, dot) : name;
+  final ext = hasExt ? name.substring(dot) : '';
+  for (var i = 2;; i++) {
+    final c = '$base ($i)$ext';
+    if (!lower.contains(c.toLowerCase())) return c;
+  }
+}

@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import '../design.dart';
 import '../native.dart';
 import '../ui.dart';
 import '../vault/vault_flow.dart';
 import 'logic.dart';
+import 'secret_hold.dart';
 import 'painters.dart';
 
 class GameScreen extends StatefulWidget {
@@ -36,10 +38,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   late final AnimationController _resultC;
 
   // secret hold: press and hold the center square for 3 seconds
-  Timer? _long;
   bool _longFired = false;
   Offset _downPos = Offset.zero;
-  int? _downCell;
   bool _moved = false;
   double _boardSize = 0;
 
@@ -48,15 +48,16 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    _lineC = AnimationController(vsync: this, duration: const Duration(milliseconds: 520));
-    _resultC = AnimationController(vsync: this, duration: const Duration(milliseconds: 1250));
+    _lineC = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 520));
+    _resultC = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 1250));
     Native.onShared = _onShared;
     WidgetsBinding.instance.addPostFrameCallback((_) => _onShared());
   }
 
   @override
   void dispose() {
-    _long?.cancel();
     if (Native.onShared == _onShared) Native.onShared = null;
     _lineC.dispose();
     _resultC.dispose();
@@ -65,9 +66,15 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   // ---------------- incoming share from other apps ----------------
   Future<void> _onShared() async {
+    // Files shared from another app are only held (natively) until the secret hold + PIN. The game stays on screen and
+    // nothing hints at the vault; an open vault is closed so the game is what the user sees.
+    if (session.unlocked) session.lock();
+  }
+
+  Future<void> _openSecret() async {
+    _longFired = true;
     final uris = await Native.takeShared();
-    if (uris.isEmpty || !mounted) return;
-    navKey.currentState?.popUntil((r) => r.isFirst);
+    if (!mounted) return;
     await openVault(context, pendingImport: uris);
   }
 
@@ -120,7 +127,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     _place(move, Mark.o);
   }
 
-  Future<void> _finish({required Mark? winner, required List<int>? line}) async {
+  Future<void> _finish(
+      {required Mark? winner, required List<int>? line}) async {
     final id = _gameId;
     setState(() {
       _over = true;
@@ -138,7 +146,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       unawaited(_s.save());
     }
     if (line != null) _lineC.forward(from: 0);
-    await Future<void>.delayed(Duration(milliseconds: line != null ? 750 : 350));
+    await Future<void>.delayed(
+        Duration(milliseconds: line != null ? 750 : 350));
     if (!mounted || id != _gameId) return;
     _resultC.forward(from: 0);
   }
@@ -150,16 +159,16 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       for (var i = 0; i < n; i++) {
         _board[_history.removeLast()] = Mark.none;
       }
-      _turn = _history.isEmpty
-          ? Mark.x
-          : otherMark(_board[_history.last]);
+      _turn = _history.isEmpty ? Mark.x : otherMark(_board[_history.last]);
     });
   }
 
   // ---------------- input (taps + secret hold) ----------------
   int? _cellAt(Offset p) {
     final size = _boardSize;
-    if (size <= 0 || p.dx < 0 || p.dy < 0 || p.dx > size || p.dy > size) return null;
+    if (size <= 0 || p.dx < 0 || p.dy < 0 || p.dx > size || p.dy > size) {
+      return null;
+    }
     final c = (p.dx / (size / 3)).floor().clamp(0, 2);
     final r = (p.dy / (size / 3)).floor().clamp(0, 2);
     return r * 3 + c;
@@ -167,29 +176,15 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   void _onDown(PointerDownEvent e) {
     _downPos = e.localPosition;
-    _downCell = _cellAt(e.localPosition);
     _moved = false;
     _longFired = false;
-    _long?.cancel();
-    if (_downCell == 4) {
-      _long = Timer(const Duration(seconds: 3), () {
-        if (!mounted) return;
-        _longFired = true;
-        HapticFeedback.mediumImpact();
-        openVault(context);
-      });
-    }
   }
 
   void _onMove(PointerMoveEvent e) {
-    if (!_moved && (e.localPosition - _downPos).distance > 18) {
-      _moved = true;
-      _long?.cancel();
-    }
+    if (!_moved && (e.localPosition - _downPos).distance > 18) _moved = true;
   }
 
   void _onUp(PointerUpEvent e) {
-    _long?.cancel();
     if (_longFired) {
       // the 3-second hold opened the vault: don't also play a move
       _longFired = false;
@@ -203,7 +198,6 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   }
 
   void _onCancel() {
-    _long?.cancel();
     _longFired = false;
     _moved = false;
   }
@@ -218,7 +212,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('Your record', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+              const Text('Your record',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
               const SizedBox(height: 22),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -229,8 +224,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                 ],
               ),
               const SizedBox(height: 10),
-              const Text('Games against the computer', style: TextStyle(color: kSub, fontSize: 12.5)),
-              const SizedBox(height: 18),
+              const Text('Games against the computer',
+                  style: TextStyle(color: kSub, fontSize: 12.5)),
+              const SizedBox(height: Sp.x16),
               TextButton(
                 onPressed: () {
                   _s.wins = 0;
@@ -251,9 +247,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   Widget _stat(String label, int v) => Column(
         children: [
-          Text('$v', style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w300)),
-          const SizedBox(height: 2),
-          Text(label, style: const TextStyle(color: kSub, fontSize: 13)),
+          Text('$v', style: Ty.display),
+          const SizedBox(height: Sp.x2),
+          Text(label, style: Ty.footnote),
         ],
       );
 
@@ -263,14 +259,17 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) => SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
+            padding: const EdgeInsets.fromLTRB(Sp.x24, Sp.x4, Sp.x24, Sp.x24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Game', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 18),
-                const Text('Opponent', style: TextStyle(color: kSub, fontSize: 13)),
+                const Text('Game',
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                const SizedBox(height: Sp.x16),
+                const Text('Opponent',
+                    style: TextStyle(color: kSub, fontSize: 13)),
                 const SizedBox(height: 8),
                 Segmented<String>(
                   value: _s.mode,
@@ -283,12 +282,17 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                   },
                 ),
                 if (_s.mode == 'ai') ...[
-                  const SizedBox(height: 18),
-                  const Text('Difficulty', style: TextStyle(color: kSub, fontSize: 13)),
+                  const SizedBox(height: Sp.x16),
+                  const Text('Difficulty',
+                      style: TextStyle(color: kSub, fontSize: 13)),
                   const SizedBox(height: 8),
                   Segmented<String>(
                     value: _s.difficulty,
-                    options: const {'easy': 'Easy', 'normal': 'Normal', 'hard': 'Hard'},
+                    options: const {
+                      'easy': 'Easy',
+                      'normal': 'Normal',
+                      'hard': 'Hard'
+                    },
                     onChanged: (v) {
                       _s.difficulty = v;
                       unawaited(_s.save());
@@ -313,7 +317,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         children: [
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 14, 24, 18),
+              padding:
+                  const EdgeInsets.fromLTRB(Sp.x24, Sp.x16, Sp.x24, Sp.x16),
               child: Column(
                 children: [
                   _header(),
@@ -326,9 +331,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                             width: size,
                             height: size,
                             child: GlassPanel(
-                              radius: 32,
-                              padding: const EdgeInsets.all(14),
-                              child: _buildBoard(size - 28),
+                              radius: Rad.xl,
+                              padding: const EdgeInsets.all(Sp.x12),
+                              child: _buildBoard(size - 2 * Sp.x12),
                             ),
                           );
                         },
@@ -336,7 +341,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                     ),
                   ),
                   _status(),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: Sp.x16),
                   _bottomBar(),
                 ],
               ),
@@ -346,19 +351,20 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
             Positioned.fill(
               child: ClipRect(
                 child: AnimatedBuilder(
-                animation: _resultC,
-                builder: (context, child) => BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: _frostSigma(), sigmaY: _frostSigma()),
-                  child: child,
+                  animation: _resultC,
+                  builder: (context, child) => BackdropFilter(
+                    filter: ui.ImageFilter.blur(
+                        sigmaX: _frostSigma(), sigmaY: _frostSigma()),
+                    child: child,
+                  ),
+                  child: ResultOverlay(
+                    animation: _resultC,
+                    text: _resultText(),
+                    subtitle: _resultSub(),
+                    win: _winner == null ? null : (!_vsAi || _winner == Mark.x),
+                    onRestart: _newGame,
+                  ),
                 ),
-                child: ResultOverlay(
-                animation: _resultC,
-                text: _resultText(),
-                subtitle: _resultSub(),
-                win: _winner == null ? null : (!_vsAi || _winner == Mark.x),
-                onRestart: _newGame,
-              ),
-              ),
               ),
             ),
         ],
@@ -366,7 +372,11 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     );
   }
 
-  double _frostSigma() => 0.01 + 16 * Curves.easeOut.transform((_resultC.value / 0.3).clamp(0.0, 1.0).toDouble());
+  double _frostSigma() =>
+      0.01 +
+      16 *
+          Curves.easeOut
+              .transform((_resultC.value / 0.3).clamp(0.0, 1.0).toDouble());
 
   String _resultText() {
     if (_winner == null) return 'DRAW';
@@ -376,7 +386,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   String _resultSub() {
     if (_winner == null) return 'Evenly matched.';
-    if (_vsAi) return _winner == Mark.x ? 'Nicely played.' : 'Better luck next round.';
+    if (_vsAi) {
+      return _winner == Mark.x ? 'Nicely played.' : 'Better luck next round.';
+    }
     return 'Well played.';
   }
 
@@ -384,17 +396,20 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Expanded(
+        Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Tic Tac Toe', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w600, letterSpacing: -0.5)),
-              SizedBox(height: 2),
-              Text('Play. Think. Win.', style: TextStyle(fontSize: 13, color: kSub)),
+              Text('Tic Tac Toe', style: Ty.largeTitle.copyWith(fontSize: 28)),
+              SizedBox(height: Sp.x2),
+              Text('Play. Think. Win.', style: Ty.footnote),
             ],
           ),
         ),
-        GlassIconButton(onPressed: _showStats, icon: Icons.bar_chart_rounded, tooltip: 'Stats'),
+        GlassIconButton(
+            onPressed: _showStats,
+            icon: Icons.bar_chart_rounded,
+            tooltip: 'Stats'),
       ],
     );
   }
@@ -410,7 +425,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     }
     return SizedBox(
       height: 20,
-      child: Text(t, style: const TextStyle(color: kSub, fontSize: 13, letterSpacing: 0.3)),
+      child: Text(t,
+          style:
+              const TextStyle(color: kSub, fontSize: 13, letterSpacing: 0.3)),
     );
   }
 
@@ -420,7 +437,10 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       children: [
         GlassIconButton(onPressed: _undo, icon: Icons.history, tooltip: 'Undo'),
         PillButton(label: 'New Game', onPressed: _newGame),
-        GlassIconButton(onPressed: _showSettings, icon: Icons.settings_outlined, tooltip: 'Game settings'),
+        GlassIconButton(
+            onPressed: _showSettings,
+            icon: Icons.settings_outlined,
+            tooltip: 'Game settings'),
       ],
     );
   }
@@ -449,14 +469,24 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                   tween: Tween<double>(begin: 0, end: 1),
                   duration: const Duration(milliseconds: 360),
                   curve: Curves.easeOutCubic,
-                  builder: (context, t, _) => CustomPaint(painter: MarkPainter(_board[i], t)),
+                  builder: (context, t, _) =>
+                      CustomPaint(painter: MarkPainter(_board[i], t)),
                 ),
               ),
+          // the secret: 3 s on the centre square, handled with raw pointer events
+          Positioned(
+            left: cell,
+            top: cell,
+            width: cell,
+            height: cell,
+            child: SecretHold(onComplete: _openSecret),
+          ),
           if (_winLine != null)
             Positioned.fill(
               child: AnimatedBuilder(
                 animation: _lineC,
-                builder: (context, _) => CustomPaint(painter: WinLinePainter(_winLine!, _lineC.value)),
+                builder: (context, _) => CustomPaint(
+                    painter: WinLinePainter(_winLine!, _lineC.value)),
               ),
             ),
         ],
@@ -488,7 +518,8 @@ class ResultOverlay extends StatelessWidget {
       animation: animation,
       builder: (context, _) {
         final v = animation.value;
-        final scrim = Curves.easeOut.transform((v / 0.3).clamp(0.0, 1.0).toDouble());
+        final scrim =
+            Curves.easeOut.transform((v / 0.3).clamp(0.0, 1.0).toDouble());
         final chars = text.split('');
         final dy = win == false ? -26.0 : 26.0;
         return IgnorePointer(
@@ -502,19 +533,30 @@ class ResultOverlay extends StatelessWidget {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      for (var i = 0; i < chars.length; i++) _letter(chars[i], i, chars.length, v, dy),
+                      for (var i = 0; i < chars.length; i++)
+                        _letter(chars[i], i, chars.length, v, dy),
                     ],
                   ),
                   const SizedBox(height: 14),
                   Opacity(
-                    opacity: Curves.easeOut.transform(((v - 0.55) / 0.25).clamp(0.0, 1.0).toDouble()),
-                    child: Text(subtitle, style: const TextStyle(color: kSub, fontSize: 15, letterSpacing: 0.4)),
+                    opacity: Curves.easeOut.transform(
+                        ((v - 0.55) / 0.25).clamp(0.0, 1.0).toDouble()),
+                    child: Text(subtitle,
+                        style: const TextStyle(
+                            color: kSub, fontSize: 15, letterSpacing: 0.4)),
                   ),
                   const SizedBox(height: 44),
                   Opacity(
-                    opacity: Curves.easeOut.transform(((v - 0.7) / 0.3).clamp(0.0, 1.0).toDouble()),
+                    opacity: Curves.easeOut.transform(
+                        ((v - 0.7) / 0.3).clamp(0.0, 1.0).toDouble()),
                     child: Transform.translate(
-                      offset: Offset(0, 12 * (1 - ((v - 0.7) / 0.3).clamp(0.0, 1.0).toDouble())),
+                      offset: Offset(
+                          0,
+                          12 *
+                              (1 -
+                                  ((v - 0.7) / 0.3)
+                                      .clamp(0.0, 1.0)
+                                      .toDouble())),
                       child: PillButton(label: 'Restart', onPressed: onRestart),
                     ),
                   ),
@@ -529,7 +571,8 @@ class ResultOverlay extends StatelessWidget {
 
   Widget _letter(String ch, int i, int n, double v, double dy) {
     final start = 0.12 + 0.4 * (i / max(1, n));
-    final t = Curves.easeOutCubic.transform(((v - start) / 0.38).clamp(0.0, 1.0).toDouble());
+    final t = Curves.easeOutCubic
+        .transform(((v - start) / 0.38).clamp(0.0, 1.0).toDouble());
     return Opacity(
       opacity: t,
       child: Transform.translate(
@@ -538,7 +581,11 @@ class ResultOverlay extends StatelessWidget {
           scale: 0.9 + 0.1 * t,
           child: Text(
             ch == ' ' ? '\u00A0' : ch,
-            style: const TextStyle(fontSize: 44, fontWeight: FontWeight.w700, letterSpacing: 3, color: kInk),
+            style: const TextStyle(
+                fontSize: 44,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 3,
+                color: kInk),
           ),
         ),
       ),

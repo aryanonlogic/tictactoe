@@ -20,7 +20,12 @@ class BoardPainter extends CustomPainter {
       ..shader = ui.Gradient.linear(
         a,
         b,
-        const [Color(0x00000000), Color(0xFF151515), Color(0xFF151515), Color(0x00000000)],
+        const [
+          Color(0x00000000),
+          Color(0xFF151515),
+          Color(0xFF151515),
+          Color(0x00000000)
+        ],
         const [0.0, 0.14, 0.86, 1.0],
       );
     for (var i = 1; i < 3; i++) {
@@ -85,10 +90,12 @@ class MarkPainter extends CustomPainter {
     if (mark == Mark.x) {
       final i = s * 0.27;
       final f1 = (t * 2).clamp(0.0, 1.0).toDouble();
-      _tube(canvas, Offset(i, i), Offset.lerp(Offset(i, i), Offset(s - i, s - i), f1)!, w);
+      _tube(canvas, Offset(i, i),
+          Offset.lerp(Offset(i, i), Offset(s - i, s - i), f1)!, w);
       if (t > 0.5) {
         final f2 = ((t - 0.5) * 2).clamp(0.0, 1.0).toDouble();
-        _tube(canvas, Offset(s - i, i), Offset.lerp(Offset(s - i, i), Offset(i, s - i), f2)!, w);
+        _tube(canvas, Offset(s - i, i),
+            Offset.lerp(Offset(s - i, i), Offset(i, s - i), f2)!, w);
       }
     } else if (mark == Mark.o) {
       final c = Offset(s / 2, s / 2);
@@ -133,7 +140,8 @@ class MarkPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant MarkPainter old) => old.t != t || old.mark != mark;
+  bool shouldRepaint(covariant MarkPainter old) =>
+      old.t != t || old.mark != mark;
 }
 
 class WinLinePainter extends CustomPainter {
@@ -151,9 +159,11 @@ class WinLinePainter extends CustomPainter {
     final dir = (b - a) / (b - a).distance;
     final start = a - dir * (cell * 0.3);
     final end = b + dir * (cell * 0.3);
-    _tube(canvas, start, Offset.lerp(start, end, Curves.easeOutCubic.transform(t))!, 4.5);
+    _tube(canvas, start,
+        Offset.lerp(start, end, Curves.easeOutCubic.transform(t))!, 4.5);
   }
 
   @override
-  bool shouldRepaint(covariant WinLinePainter old) => old.t != t || old.line != line;
+  bool shouldRepaint(covariant WinLinePainter old) =>
+      old.t != t || old.line != line;
 }

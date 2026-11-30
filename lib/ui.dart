@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'design.dart';
 import 'glass.dart';
 
 export 'glass.dart';
@@ -26,10 +27,12 @@ ThemeData buildTheme() {
     pageTransitionsTheme: const PageTransitionsTheme(builders: {
       TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
     }),
-    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: kInk)),
+    textButtonTheme:
+        TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: kInk)),
     bottomSheetTheme: const BottomSheetThemeData(
       showDragHandle: true,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
     ),
     snackBarTheme: SnackBarThemeData(
       backgroundColor: kInk,
@@ -41,7 +44,8 @@ ThemeData buildTheme() {
       backgroundColor: const Color(0xE6FFFFFF),
       surfaceTintColor: Colors.transparent,
       elevation: 0,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+      shape:
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(Rad.xl)),
     ),
     dividerTheme: const DividerThemeData(color: kLine, thickness: 1, space: 1),
   );
@@ -49,7 +53,11 @@ ThemeData buildTheme() {
 
 /// Pill-shaped segmented control (black = selected).
 class Segmented<T> extends StatelessWidget {
-  const Segmented({super.key, required this.value, required this.options, required this.onChanged});
+  const Segmented(
+      {super.key,
+      required this.value,
+      required this.options,
+      required this.onChanged});
 
   final T value;
   final Map<T, String> options;
@@ -98,7 +106,12 @@ class Segmented<T> extends StatelessWidget {
 
 /// Black pill button used across the app.
 class PillButton extends StatelessWidget {
-  const PillButton({super.key, required this.label, required this.onPressed, this.width = 168, this.outlined = false});
+  const PillButton(
+      {super.key,
+      required this.label,
+      required this.onPressed,
+      this.width = 168,
+      this.outlined = false});
 
   final String label;
   final VoidCallback? onPressed;
@@ -115,8 +128,12 @@ class PillButton extends StatelessWidget {
         style: TextButton.styleFrom(
           backgroundColor: outlined ? Colors.white : kInk,
           foregroundColor: outlined ? kInk : Colors.white,
-          shape: StadiumBorder(side: outlined ? const BorderSide(color: kInk, width: 1.2) : BorderSide.none),
-          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: 0.2),
+          shape: StadiumBorder(
+              side: outlined
+                  ? const BorderSide(color: kInk, width: 1.2)
+                  : BorderSide.none),
+          textStyle: const TextStyle(
+              fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: 0.2),
         ),
         child: Text(label),
       ),
@@ -134,14 +151,20 @@ Future<bool> confirmDialog(
   final r = await showGlassDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-      content: body == null ? null : Text(body, style: const TextStyle(color: kSub, height: 1.35)),
+      shape:
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(Rad.lg)),
+      title: Text(title,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+      content: body == null
+          ? null
+          : Text(body, style: const TextStyle(color: kSub, height: 1.35)),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(cancel)),
+        TextButton(
+            onPressed: () => Navigator.pop(ctx, false), child: Text(cancel)),
         TextButton(
           onPressed: () => Navigator.pop(ctx, true),
-          child: Text(confirm, style: const TextStyle(fontWeight: FontWeight.w700)),
+          child: Text(confirm,
+              style: const TextStyle(fontWeight: FontWeight.w700)),
         ),
       ],
     ),
@@ -160,8 +183,10 @@ Future<String?> promptText(
   final r = await showGlassDialog<String>(
     context: context,
     builder: (ctx) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+      shape:
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(Rad.lg)),
+      title: Text(title,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
       content: TextField(
         controller: controller,
         autofocus: true,
@@ -171,10 +196,12 @@ Future<String?> promptText(
         onSubmitted: (v) => Navigator.pop(ctx, v),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        TextButton(
+            onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
         TextButton(
           onPressed: () => Navigator.pop(ctx, controller.text),
-          child: Text(confirm, style: const TextStyle(fontWeight: FontWeight.w700)),
+          child: Text(confirm,
+              style: const TextStyle(fontWeight: FontWeight.w700)),
         ),
       ],
     ),
@@ -192,7 +219,13 @@ void snack(BuildContext context, String msg) {
 
 /// Settings-style row.
 class RowTile extends StatelessWidget {
-  const RowTile({super.key, required this.icon, required this.title, this.subtitle, this.onTap, this.trailing});
+  const RowTile(
+      {super.key,
+      required this.icon,
+      required this.title,
+      this.subtitle,
+      this.onTap,
+      this.trailing});
 
   final IconData icon;
   final String title;
@@ -204,29 +237,50 @@ class RowTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Row(
-          children: [
-            Icon(icon, size: 22, color: kInk),
-            const SizedBox(width: 18),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
-                  if (subtitle != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(subtitle!, style: const TextStyle(fontSize: 12.5, color: kSub)),
-                    ),
-                ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 56),
+        child: Padding(
+          padding:
+              const EdgeInsets.symmetric(horizontal: Sp.x20, vertical: Sp.x12),
+          child: Row(
+            children: [
+              Icon(icon, size: 22, color: kInk),
+              const SizedBox(width: Sp.x16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: Ty.body.copyWith(fontWeight: FontWeight.w500)),
+                    if (subtitle != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: Sp.x2),
+                        child: Text(subtitle!, style: Ty.footnote),
+                      ),
+                  ],
+                ),
               ),
-            ),
-            trailing ?? const Icon(Icons.chevron_right, color: kSub),
-          ],
+              if (trailing != null || onTap != null) ...[
+                const SizedBox(width: Sp.x8),
+                trailing ?? const Icon(Icons.chevron_right, color: kSub),
+              ],
+            ],
+          ),
         ),
       ),
     );
   }
+}
+
+/// Section label above a group of settings rows.
+class SectionLabel extends StatelessWidget {
+  const SectionLabel(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(Sp.x20, Sp.x24, Sp.x20, Sp.x8),
+        child: Text(text.toUpperCase(),
+            style: Ty.caption.copyWith(letterSpacing: 0.8)),
+      );
 }

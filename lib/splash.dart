@@ -6,7 +6,8 @@ import 'game/painters.dart';
 import 'ui.dart';
 import 'vault/vault_flow.dart';
 
-double _seg(double t, double a, double b) => ((t - a) / (b - a)).clamp(0.0, 1.0).toDouble();
+double _seg(double t, double a, double b) =>
+    ((t - a) / (b - a)).clamp(0.0, 1.0).toDouble();
 
 const String _title = 'Tic Tac Toe';
 
@@ -19,16 +20,19 @@ class SplashScreen extends StatefulWidget {
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderStateMixin {
+class _SplashScreenState extends State<SplashScreen>
+    with SingleTickerProviderStateMixin {
   late final AnimationController _c;
 
   @override
   void initState() {
     super.initState();
-    _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 2000));
+    _c = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 2000));
     _c.addStatusListener((s) {
       if (s == AnimationStatus.completed && mounted) {
-        Navigator.of(context).pushReplacement(fadeRoute<void>(const GameScreen()));
+        Navigator.of(context)
+            .pushReplacement(fadeRoute<void>(const GameScreen()));
       }
     });
     _c.forward();
@@ -51,7 +55,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
           animation: _c,
           builder: (context, _) {
             final t = _c.value;
-            final push = 1.07 - 0.07 * Curves.easeOutCubic.transform(_seg(t, 0.0, 0.8));
+            final push =
+                1.07 - 0.07 * Curves.easeOutCubic.transform(_seg(t, 0.0, 0.8));
             final lift = -16 * Curves.easeInOut.transform(_seg(t, 0.78, 1.0));
             final tag = Curves.easeOut.transform(_seg(t, 0.9, 1.0));
             return Column(
@@ -79,7 +84,12 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       for (var i = 0; i < letters.length; i++)
-                        _letter(letters[i], Curves.easeOutCubic.transform(_seg(t, 0.8 + 0.12 * i / letters.length, 0.9 + 0.1 * i / letters.length))),
+                        _letter(
+                            letters[i],
+                            Curves.easeOutCubic.transform(_seg(
+                                t,
+                                0.8 + 0.12 * i / letters.length,
+                                0.9 + 0.1 * i / letters.length))),
                     ],
                   ),
                 ),
@@ -88,7 +98,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                   opacity: tag,
                   child: const Text(
                     'PLAY  ·  THINK  ·  WIN',
-                    style: TextStyle(fontSize: 11, letterSpacing: 3, color: kSub),
+                    style:
+                        TextStyle(fontSize: 11, letterSpacing: 3, color: kSub),
                   ),
                 ),
               ],
@@ -105,7 +116,11 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
           offset: Offset(0, 14 * (1 - p)),
           child: Text(
             ch == ' ' ? '\u00A0' : ch,
-            style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w300, letterSpacing: 1.5, color: kInk),
+            style: const TextStyle(
+                fontSize: 32,
+                fontWeight: FontWeight.w300,
+                letterSpacing: 1.5,
+                color: kInk),
           ),
         ),
       );
@@ -117,7 +132,13 @@ class _SplashBoardPainter extends CustomPainter {
   final double t;
 
   static const List<int> _cells = <int>[4, 2, 0, 6, 8];
-  static const List<Mark> _marks = <Mark>[Mark.x, Mark.o, Mark.x, Mark.o, Mark.x];
+  static const List<Mark> _marks = <Mark>[
+    Mark.x,
+    Mark.o,
+    Mark.x,
+    Mark.o,
+    Mark.x
+  ];
   static const List<double> _starts = <double>[0.18, 0.30, 0.42, 0.54, 0.64];
 
   @override
@@ -142,7 +163,8 @@ class _SplashBoardPainter extends CustomPainter {
       final c = _cells[i];
       canvas.save();
       canvas.translate((c % 3) * cell, (c ~/ 3) * cell);
-      MarkPainter(_marks[i], Curves.easeOutCubic.transform(p)).paint(canvas, Size(cell, cell));
+      MarkPainter(_marks[i], Curves.easeOutCubic.transform(p))
+          .paint(canvas, Size(cell, cell));
       canvas.restore();
     }
 

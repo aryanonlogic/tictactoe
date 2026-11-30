@@ -9,6 +9,8 @@ import 'package:tictactoe/game/game_screen.dart';
 import 'package:tictactoe/game/painters.dart';
 import 'package:tictactoe/splash.dart';
 import 'package:tictactoe/ui.dart';
+import 'package:tictactoe/vault/duplicates_screen.dart';
+import 'package:tictactoe/vault/folder_screen.dart';
 import 'package:tictactoe/vault/models.dart';
 import 'package:tictactoe/vault/pin_screen.dart';
 import 'package:tictactoe/vault/settings_screen.dart';
@@ -27,6 +29,17 @@ void _mockChannels() {
         return <Object?>[];
       case 'hasPin':
         return false;
+      case 'hasDecoy':
+        return false;
+      case 'intruderLog':
+        return <String, Object?>{
+          'count': 3,
+          'times': <Object?>[1700000000000, 1700000100000, 1700000200000],
+        };
+      case 'pdfOpen':
+        return <String, Object?>{'handle': 1, 'pages': 2};
+      case 'pdfSize':
+        return <Object?>[595.0, 842.0];
       case 'verifyPin':
         final args = call.arguments as Map<Object?, Object?>;
         if (args['dev'] == true && args['pin'] == '920000') {
@@ -42,24 +55,35 @@ void _mockChannels() {
 
 void _seed() {
   session = VaultSession(AppSettings());
-  session.vault.items = <VaultItem>[
-    for (var i = 0; i < 7; i++)
-      VaultItem(
+  VaultItem mk(int i, String name, String mime, {bool video = false, String? folder, int size = 123456}) => VaultItem(
         id: i.toRadixString(16).padLeft(32, 'a'),
-        name: 'IMG_$i.jpg',
-        mime: 'image/jpeg',
-        isVideo: false,
-        size: 1000 + i,
+        name: name,
+        mime: mime,
+        isVideo: video,
+        size: size + i,
         hash: 'hash$i',
         added: i,
-        folder: i == 0 ? 'f1' : 'pictures',
-      ),
+        folder: folder,
+        durMs: video ? 83000 : 0,
+      );
+  final items = <VaultItem>[
+    for (var i = 1; i < 7; i++) mk(i, 'IMG_$i.jpg', 'image/jpeg', folder: 'pictures'),
+    mk(0, 'IMG_0.jpg', 'image/jpeg', folder: 'f1'),
+    mk(20, 'Holiday clip.mp4', 'video/mp4', video: true, folder: 'videos'),
+    mk(21, 'Passport scan with a really long document name.pdf', 'application/pdf', folder: 'files', size: 2400000),
+    mk(22, 'notes.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', folder: 'files'),
+    mk(23, 'archive.zip', 'application/zip', folder: 'files', size: 98000000),
+    mk(24, 'noextension', 'application/octet-stream', folder: 'files'),
+    mk(25, 'IMG_dup.jpg', 'image/jpeg', folder: 'pictures', size: 123456 - 25 + 1),
   ];
-  session.vault.folders = <VaultFolder>[
+  final folders = <VaultFolder>[
     VaultFolder(id: 'pictures', name: 'Pictures', created: 0),
     VaultFolder(id: 'videos', name: 'Videos', created: 0),
+    VaultFolder(id: 'files', name: 'Files', created: 0),
     VaultFolder(id: 'f1', name: 'A very long folder name that must be ellipsized properly on narrow phones', created: 0),
+    VaultFolder(id: 'empty', name: 'Empty folder', created: 0),
   ];
+  session.vault.debugSeed(items, folders);
 }
 
 Widget _app(Widget home, double textScale) {
@@ -148,9 +172,26 @@ void main() {
     'pin-unlock': () => const PinScreen(mode: PinMode.unlock),
     'settings': () => const SettingsScreen(),
     'vault': () => const VaultScreen(),
-    'viewer': () => ViewerScreen(items: session.vault.items.take(3).toList(), index: 0),
+    'folder': () => const FolderScreen(folderId: 'pictures'),
+    'folder-files': () => const FolderScreen(folderId: 'files'),
+    'folder-empty': () => const FolderScreen(folderId: 'empty'),
+    'duplicates': () => const DuplicatesScreen(),
+    'intruder': () => const IntruderLogScreen(),
+    'viewer-photo': () => ViewerScreen(items: session.vault.items.take(3).toList(), index: 0),
+    'viewer-pdf': () => ViewerScreen(items: session.vault.itemsIn('files'), index: 0),
+    'viewer-file': () => ViewerScreen(items: session.vault.itemsIn('files'), index: 2),
   };
-  const sizes = <Size>[Size(320, 568), Size(360, 740), Size(411, 891)];
+  // phones, short phones, tablets and Chromebook-like windows (wide and short)
+  const sizes = <Size>[
+    Size(320, 480),
+    Size(320, 568),
+    Size(360, 640),
+    Size(360, 740),
+    Size(411, 891),
+    Size(600, 960),
+    Size(800, 500),
+    Size(1280, 720),
+  ];
 
   group('layout audit', () {
     for (final e in screens.entries) {
@@ -170,6 +211,18 @@ void main() {
             for (final t in tester.widgetList<Text>(find.byType(Text))) {
               final fs = t.style?.fontSize ?? 14;
               expect(fs >= 11, isTrue, reason: 'font $fs too small on ${e.key}: ${t.data}');
+            }
+            // nothing cut off: every visible text stays inside the window horizontally; fixed (non-scrolling)
+            // screens must also fit vertically
+            final fixed = e.key.startsWith('pin') || e.key == 'game';
+            for (final f in find.byType(Text).evaluate()) {
+              final r = tester.getRect(find.byWidget(f.widget));
+              expect(r.left >= -1 && r.right <= size.width + 1, isTrue,
+                  reason: 'text cut off horizontally on ${e.key}: ${(f.widget as Text).data} $r');
+              if (fixed) {
+                expect(r.top >= -1 && r.bottom <= size.height + 1, isTrue,
+                    reason: 'text cut off vertically on ${e.key}: ${(f.widget as Text).data} $r');
+              }
             }
           });
         }
@@ -272,6 +325,118 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('Choose a less obvious PIN'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 600));
+    });
+
+    testWidgets('vault home lists folders by name and count only: no thumbnails', (tester) async {
+      _size(tester, const Size(360, 740));
+      await tester.pumpWidget(_app(const VaultScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Pictures'), findsOneWidget);
+      expect(find.text('Videos'), findsOneWidget);
+      expect(find.text('Files'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+      expect(find.text('7'), findsOneWidget, reason: 'Pictures holds 7 files');
+    });
+
+    testWidgets('folder: placeholder tiles show name and size; long-press menu has Share; Select shows the action bar', (tester) async {
+      _size(tester, const Size(360, 740));
+      await tester.pumpWidget(_app(const FolderScreen(folderId: 'files'), 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('notes.docx'), findsOneWidget);
+      expect(find.text('PDF'), findsOneWidget);
+      expect(find.textContaining('MB'), findsWidgets);
+      await tester.longPress(find.text('notes.docx'));
+      await tester.pumpAndSettle();
+      expect(find.text('Share'), findsOneWidget);
+      expect(find.text('Move to folder'), findsOneWidget);
+      expect(find.text('Restore to gallery'), findsOneWidget);
+      await tester.tapAt(const Offset(180, 40)); // dismiss
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Select'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('notes.docx'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('1 selected'), findsOneWidget);
+      expect(find.text('Share'), findsOneWidget);
+      expect(find.text('Move'), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
+    });
+
+    testWidgets('an empty folder shows the premium empty state with an Add action', (tester) async {
+      _size(tester, const Size(360, 740));
+      await tester.pumpWidget(_app(const FolderScreen(folderId: 'empty'), 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Nothing here yet'), findsOneWidget);
+      expect(find.text('Add Files'), findsWidgets);
+    });
+
+    testWidgets('viewer: Share in the toolbar, next/previous buttons move through the files', (tester) async {
+      _size(tester, const Size(360, 740));
+      await tester.pumpWidget(_app(ViewerScreen(items: session.vault.items.take(3).toList(), index: 0), 1));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byTooltip('Share'), findsOneWidget);
+      expect(find.byTooltip('Previous'), findsOneWidget);
+      expect(find.byTooltip('Next'), findsOneWidget);
+      expect(find.textContaining('1 of 3'), findsOneWidget);
+      Future<void> settle() async {
+        await tester.pump(); // first frame starts the animation
+        await tester.pump(const Duration(milliseconds: 600));
+      }
+
+      await tester.tap(find.byTooltip('Next'));
+      await settle();
+      expect(find.textContaining('2 of 3'), findsOneWidget);
+      await tester.tap(find.byTooltip('Previous'));
+      await settle();
+      expect(find.textContaining('1 of 3'), findsOneWidget);
+      await tester.fling(find.byType(PageView), const Offset(-300, 0), 1500);
+      await settle();
+      expect(find.textContaining('2 of 3'), findsOneWidget, reason: 'swipe goes to the next file');
+    });
+
+    testWidgets('viewer shows a clean no-preview page with Share for unknown file types', (tester) async {
+      _size(tester, const Size(360, 740));
+      await tester.pumpWidget(_app(ViewerScreen(items: session.vault.itemsIn('files'), index: 2), 1));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.textContaining('No preview'), findsOneWidget);
+    });
+
+    testWidgets('settings: security, backup and decoy rows are there for the real vault, hidden in the decoy', (tester) async {
+      _size(tester, const Size(360, 1800));
+      await tester.pumpWidget(_app(const SettingsScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      for (final t in <String>['Panic Lock', 'Decoy Vault', 'Intruder Log', 'Export Backup', 'Import Backup', 'Find Duplicates', 'Compatibility Sharing']) {
+        expect(find.text(t), findsOneWidget, reason: t);
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      session.vault.profile = 'decoy';
+      await tester.pumpWidget(_app(const SettingsScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Decoy Vault'), findsNothing);
+      expect(find.text('Intruder Log'), findsNothing);
+      expect(find.text('Export Backup'), findsOneWidget);
+    });
+
+    testWidgets('intruder log lists attempts with their count', (tester) async {
+      _size(tester, const Size(360, 740));
+      await tester.pumpWidget(_app(const IntruderLogScreen(), 1));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('3 wrong attempts'), findsOneWidget);
+    });
+
+    testWidgets('duplicate finder marks all but the oldest copy and never deletes without a tap', (tester) async {
+      _size(tester, const Size(360, 740));
+      session.vault.items.add(VaultItem(
+        id: 'dd'.padRight(32, 'd'), name: 'copy.jpg', mime: 'image/jpeg', isVideo: false,
+        size: 123457, hash: 'hash25', added: 99, folder: 'pictures',
+      ));
+      await tester.pumpWidget(_app(const DuplicatesScreen(), 1));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.textContaining('2 copies'), findsOneWidget);
+      expect(find.textContaining('1 marked'), findsOneWidget);
+      expect(session.vault.items.any((e) => e.name == 'copy.jpg'), isTrue);
     });
 
     testWidgets('splash plays for about 2 seconds, then hands over to the game', (tester) async {

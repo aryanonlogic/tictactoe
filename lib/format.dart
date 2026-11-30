@@ -18,7 +18,20 @@ String fmtDur(int ms) {
   return '$m:${r.toString().padLeft(2, '0')}';
 }
 
-const List<String> _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const List<String> _months = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec'
+];
 
 String fmtDate(int ms) {
   final d = DateTime.fromMillisecondsSinceEpoch(ms);

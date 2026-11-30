@@ -2,7 +2,12 @@ package com.lucenq.tictactoe
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -28,20 +33,27 @@ class MainActivity : FlutterActivity() {
     private var captureFile: File? = null
     private var deleteCount = 0
     private var deleteSkipped = 0
+    private var panicOn = false
+    private var panicActive = false
+    private val detector = PanicDetector()
 
     companion object {
         const val RC_PICK = 9101
         const val RC_CAPTURE = 9102
         const val RC_VIDEO = 9103
         const val RC_DELETE = 9104
+        const val RC_SAF_OUT = 9105
+        const val RC_SAF_IN = 9106
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
-        VaultCrypto.init(applicationContext)
-        PinStore.init(applicationContext)
-        // leftovers from a previous session (decrypted share copies, camera temp files)
-        File(cacheDir, "share").deleteRecursively()
+        Vaults.init(applicationContext)
+        // never leave decrypted copies or camera temp files behind from a previous run
+        Shares.sweep(applicationContext)
         File(cacheDir, "cap").deleteRecursively()
+        File(cacheDir, "share").deleteRecursively()
+        // nothing about the vault may be captured (screenshots, recents); the game looks identical
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handleIntent(intent, false)
     }
@@ -57,11 +69,45 @@ class MainActivity : FlutterActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        stopPanic()
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         flutterEngine.platformViewsController.registry.registerViewFactory("ttt/video", VideoViewFactory())
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.lucenq.tictactoe/native")
         channel.setMethodCallHandler { call, result -> handle(call, result) }
+        Vaults.onLock.add { ui.post { stopPanic() } }
+    }
+
+    // ---------------- panic lock (shake / face down) ----------------
+
+    private val sensorListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            if (!Vaults.isOpen) return
+            if (detector.feed(e.timestamp / 1_000_000L, e.values[0], e.values[1], e.values[2])) {
+                Vaults.lock()
+                ui.post { channel.invokeMethod("panic", null) }
+            }
+        }
+
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
+
+    private fun startPanic() {
+        if (panicActive) return
+        val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val s = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        sm.registerListener(sensorListener, s, SensorManager.SENSOR_DELAY_GAME)
+        panicActive = true
+    }
+
+    private fun stopPanic() {
+        if (!panicActive) return
+        (getSystemService(Context.SENSOR_SERVICE) as SensorManager).unregisterListener(sensorListener)
+        panicActive = false
     }
 
     // ---------------- incoming share intents ----------------
@@ -98,73 +144,107 @@ class MainActivity : FlutterActivity() {
                 val r = block()
                 ui.post { result.success(r) }
             } catch (e: Throwable) {
-                ui.post { result.error("ERR", e.message ?: e.javaClass.simpleName, null) }
+                val code = if (e is TamperException) "TAMPER" else "ERR"
+                ui.post { result.error(code, e.message ?: e.javaClass.simpleName, null) }
             }
         }
     }
 
+    private fun progress(op: String, done: Int, total: Int) {
+        ui.post { channel.invokeMethod("progress", mapOf("op" to op, "done" to done, "total" to total)) }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        val ctx = applicationContext
         when (call.method) {
-            "hasPin" -> result.success(PinStore.has())
-            "setPin" -> bg(result) { PinStore.set(call.argument<String>("pin")!!); true }
-            "verifyPin" -> bg(result) { PinStore.verify(call.argument<String>("pin")!!, call.argument<Boolean>("dev") ?: false) }
-            "getSettings" -> bg(result) { VaultCrypto.readSettings() }
-            "saveSettings" -> bg(result) { VaultCrypto.writeSettings(call.argument<String>("json")!!); true }
-            "loadIndex" -> bg(result) { VaultCrypto.readIndex() }
-            "saveIndex" -> bg(result) { VaultCrypto.writeIndex(call.argument<String>("json")!!); true }
-            "cleanupOrphans" -> bg(result) {
-                VaultCrypto.cleanupOrphans(call.argument<List<String>>("ids")!!.toSet()); true
+            "hasPin" -> result.success(Vaults.hasPin())
+            "setPin" -> bg(result) {
+                try { mapOf("ok" to true, "profile" to Vaults.setPin(call.argument<String>("pin")!!)) }
+                catch (e: IllegalArgumentException) { mapOf("ok" to false, "error" to (e.message ?: "")) }
             }
-            "deleteBlobs" -> bg(result) { VaultCrypto.deleteBlobs(call.argument<List<String>>("ids")!!); true }
-            "wipeAll" -> bg(result) { VaultCrypto.wipeMedia(); true }
-            "getThumb" -> bg(result) { VaultCrypto.readThumb(call.argument<String>("id")!!) }
+            "verifyPin" -> bg(result) { Vaults.verify(call.argument<String>("pin")!!, call.argument<Boolean>("dev") ?: false) }
+            "lock" -> { Vaults.lock(); result.success(true) }
+            "hasDecoy" -> result.success(Vaults.hasDecoy())
+            "setDecoyPin" -> bg(result) {
+                try { Vaults.setDecoyPin(call.argument<String>("pin")!!); mapOf("ok" to true) }
+                catch (e: IllegalArgumentException) { mapOf("ok" to false, "error" to (e.message ?: "")) }
+            }
+            "removeDecoy" -> bg(result) { Vaults.removeDecoy(); true }
+            "intruderLog" -> bg(result) {
+                val (n, t) = Vaults.guard.log()
+                mapOf("count" to n, "times" to t)
+            }
+            "clearIntruderLog" -> bg(result) { Vaults.guard.clearLog(); true }
+            "getSettings" -> bg(result) { Vaults.readSettings() }
+            "saveSettings" -> bg(result) { Vaults.writeSettings(call.argument<String>("json")!!); true }
+            "loadIndex" -> bg(result) { Vaults.profile.readIndex(Vaults.key()) }
+            "saveIndex" -> bg(result) { Vaults.profile.writeIndex(Vaults.key(), call.argument<String>("json")!!); true }
+            "cleanupOrphans" -> bg(result) { Vaults.profile.sweep(call.argument<List<String>>("ids")!!.toSet()); true }
+            "deleteBlobs" -> bg(result) { call.argument<List<String>>("ids")!!.forEach { Vaults.profile.deleteBlob(it) }; true }
+            "wipeAll" -> bg(result) { Vaults.profile.wipeFiles(); true }
+            "getThumb" -> bg(result) {
+                Ops.thumb(call.argument<String>("id")!!, call.argument<String>("mime") ?: "", call.argument<Int>("px") ?: 256)
+            }
+            "getPoster" -> bg(result) { Ops.videoPoster(call.argument<String>("id")!!, 1280) }
             "getPhoto" -> bg(result) {
-                MediaOps.photoBytes(
-                    call.argument<String>("id")!!, call.argument<String>("mime") ?: "image/jpeg",
-                    call.argument<Int>("maxSide") ?: 2048
-                )
+                Ops.photoBytes(call.argument<String>("id")!!, call.argument<String>("mime") ?: "image/jpeg", call.argument<Int>("maxSide") ?: 2048)
             }
-            "importUris" -> bg(result) {
-                MediaOps.importAll(
-                    applicationContext, call.argument<List<String>>("uris")!!, call.argument<List<String>>("known")!!
-                )
-            }
+            "hashBlob" -> bg(result) { Ops.hashBlob(call.argument<String>("id")!!) }
+            "importUris" -> bg(result) { Ops.importAll(ctx, call.argument<List<String>>("uris")!!, call.argument<List<String>>("known")!!) }
             "pick" -> startPick(call.argument<String>("kind") ?: "image", result)
             "capture" -> startCapture(call.argument<String>("kind") ?: "image", result)
-            "purgeCapture" -> {
-                File(cacheDir, "cap").deleteRecursively()
-                result.success(true)
-            }
+            "purgeCapture" -> { File(cacheDir, "cap").deleteRecursively(); result.success(true) }
             "deleteOriginals" -> deleteOriginals(call.argument<List<String>>("uris")!!, result)
             "restore" -> {
                 val items = call.argument<List<Map<String, Any?>>>("items")!!
                 bg(result) {
-                    val ok = ArrayList<String>()
-                    for (m in items) {
-                        if (MediaOps.restore(
-                                applicationContext, m["id"] as String, m["name"] as String,
-                                m["mime"] as String, m["hash"] as String
-                            )
-                        ) ok.add(m["id"] as String)
-                    }
-                    ok
+                    items.filter { m ->
+                        Ops.restore(ctx, m["id"] as String, m["name"] as String, m["mime"] as String, m["hash"] as String)
+                    }.map { it["id"] as String }
                 }
             }
-            "share" -> shareItems(call.argument<List<Map<String, Any?>>>("items")!!, result)
-            "clearShareCache" -> {
-                File(cacheDir, "share").deleteRecursively()
+            "pdfOpen" -> bg(result) { Pdf.open(ctx, call.argument<String>("id")!!) }
+            "pdfSize" -> bg(result) { Pdf.size(call.argument<Int>("handle")!!, call.argument<Int>("index")!!) }
+            "pdfPage" -> bg(result) { Pdf.page(call.argument<Int>("handle")!!, call.argument<Int>("index")!!, call.argument<Int>("width")!!) }
+            "pdfClose" -> { Pdf.close(call.argument<Int>("handle")!!); result.success(true) }
+            "share" -> shareItems(call.argument<List<Map<String, Any?>>>("items")!!, call.argument<Boolean>("compat") ?: false, result)
+            "endShare" -> { Shares.clear(); result.success(true) }
+            "setSecure" -> result.success(true) // FLAG_SECURE is always on
+            "takeShared" -> result.success(pendingShared)
+            "clearShared" -> { pendingShared = emptyList(); result.success(true) }
+            "setPanic" -> {
+                panicOn = call.argument<Boolean>("on") == true
+                if (panicOn) startPanic() else stopPanic()
                 result.success(true)
             }
-            "setSecure" -> {
-                if (call.argument<Boolean>("on") == true) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                result.success(true)
+            // ---- legacy (v1) migration, driven by Dart so the index stays in one place ----
+            "legacyIndex" -> bg(result) { Vaults.legacyIndex() }
+            "migrateBlob" -> bg(result) { Vaults.migrateBlob(call.argument<String>("id")!!, call.argument<String>("hash")) }
+            "finishMigration" -> bg(result) { Vaults.finishMigration(); true }
+            // ---- encrypted backup ----
+            "backupPick" -> startSaf(call.argument<String>("mode") ?: "export", result)
+            "backupExport" -> {
+                val uri = Uri.parse(call.argument<String>("uri")!!)
+                val pass = call.argument<String>("pass")!!
+                val index = call.argument<String>("index")!!
+                val ids = call.argument<List<String>>("ids")!!
+                bg(result) {
+                    contentResolver.openOutputStream(uri, "wt")!!.buffered(1 shl 16).use { out ->
+                        Backup.write(out, pass, Vaults.profile, Vaults.key(), index, ids) { d, t -> progress("backup", d, t) }
+                    }
+                    true
+                }
             }
-            "takeShared" -> {
-                val l = pendingShared
-                pendingShared = emptyList()
-                result.success(l)
+            "backupImport" -> {
+                val uri = Uri.parse(call.argument<String>("uri")!!)
+                val pass = call.argument<String>("pass")!!
+                bg(result) {
+                    val r = contentResolver.openInputStream(uri)!!.buffered(1 shl 16).use { inp ->
+                        Backup.read(inp, pass, Vaults.profile, Vaults.key()) { d -> progress("backup", d, 0) }
+                    }
+                    mapOf("index" to r.indexJson, "hashes" to r.hashes, "skipped" to r.skipped)
+                }
             }
             else -> result.notImplemented()
         }
@@ -176,11 +256,7 @@ class MainActivity : FlutterActivity() {
         Build.VERSION.SDK_INT >= 33 ||
             (Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2)
 
-    private fun pickMax(): Int = try {
-        minOf(100, MediaStore.getPickImagesMaxLimit())
-    } catch (t: Throwable) {
-        50
-    }
+    private fun pickMax(): Int = try { minOf(100, MediaStore.getPickImagesMaxLimit()) } catch (t: Throwable) { 50 }
 
     @Suppress("DEPRECATION")
     private fun startPick(kind: String, result: MethodChannel.Result) {
@@ -194,7 +270,6 @@ class MainActivity : FlutterActivity() {
                 Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
             } else if (photoPickerAvailable()) {
@@ -212,6 +287,34 @@ class MainActivity : FlutterActivity() {
             startActivityForResult(intent, RC_PICK)
         } catch (e: Exception) {
             pending.remove(RC_PICK)?.error("PICK", e.message, null)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startSaf(mode: String, result: MethodChannel.Result) {
+        val rc = if (mode == "export") RC_SAF_OUT else RC_SAF_IN
+        if (pending.containsKey(rc)) {
+            result.error("BUSY", "Another picker is open", null)
+            return
+        }
+        pending[rc] = result
+        try {
+            val intent = if (mode == "export") {
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_TITLE, "tictactoe-$stamp.vault")
+                }
+            } else {
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+            }
+            startActivityForResult(intent, rc)
+        } catch (e: Exception) {
+            pending.remove(rc)?.error("SAF", e.message, null)
         }
     }
 
@@ -257,6 +360,10 @@ class MainActivity : FlutterActivity() {
                 }
                 r.success(out)
             }
+            RC_SAF_OUT, RC_SAF_IN -> {
+                val r = pending.remove(requestCode) ?: return
+                r.success(if (resultCode == Activity.RESULT_OK) data?.data?.toString() else null)
+            }
             RC_CAPTURE, RC_VIDEO -> {
                 val r = pending.remove(requestCode) ?: return
                 val f = captureFile
@@ -280,26 +387,21 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    // ---------------- delete originals (user confirmation via system dialog) ----------------
+    // ---------------- delete originals (system confirmation; silently skipped when impossible) ----------------
 
-    @Suppress("DEPRECATION")
     private fun deleteOriginals(uris: List<String>, result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT < 30) {
-            result.success(mapOf("status" to "unsupported", "message" to "Automatic deletion needs Android 11 or newer."))
+            result.success(mapOf("status" to "unsupported"))
             return
         }
         val conv = ArrayList<Uri>()
         var skipped = 0
         for (s in uris) {
-            val m = try { MediaOps.toMediaStoreUri(this, Uri.parse(s)) } catch (e: Exception) { null }
+            val m = try { Ops.toMediaStoreUri(this, Uri.parse(s)) } catch (e: Exception) { null }
             if (m != null) conv.add(m) else skipped++
         }
-        if (conv.isEmpty()) {
-            result.success(mapOf("status" to "failed", "message" to "Android did not allow deleting these originals from here."))
-            return
-        }
-        if (pending.containsKey(RC_DELETE)) {
-            result.error("BUSY", "Another delete request is open", null)
+        if (conv.isEmpty() || pending.containsKey(RC_DELETE)) {
+            result.success(mapOf("status" to "failed"))
             return
         }
         try {
@@ -310,27 +412,17 @@ class MainActivity : FlutterActivity() {
             startIntentSenderForResult(pi.intentSender, RC_DELETE, null, 0, 0, 0)
         } catch (e: Exception) {
             pending.remove(RC_DELETE)
-            result.success(mapOf("status" to "failed", "message" to (e.message ?: "Delete request failed")))
+            result.success(mapOf("status" to "failed"))
         }
     }
 
     // ---------------- sharing out of the vault ----------------
 
-    private fun shareItems(items: List<Map<String, Any?>>, result: MethodChannel.Result) {
+    private fun shareItems(items: List<Map<String, Any?>>, compat: Boolean, result: MethodChannel.Result) {
         pool.execute {
             try {
-                val root = File(cacheDir, "share")
-                root.deleteRecursively()
-                root.mkdirs()
-                val uris = ArrayList<Uri>()
-                val mimes = HashSet<String>()
-                items.forEachIndexed { idx, m ->
-                    val safe = (m["name"] as String).replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                    val f = File(root, "$idx/$safe")
-                    VaultCrypto.decryptTo(m["id"] as String, f)
-                    uris.add(FileProvider.getUriForFile(this, "$packageName.fileprovider", f))
-                    mimes.add(m["mime"] as String)
-                }
+                val uris = Shares.prepare(applicationContext, items, compat)
+                val mimes = items.map { it["mime"] as String }.toSet()
                 ui.post {
                     try {
                         startShare(uris, mimes)

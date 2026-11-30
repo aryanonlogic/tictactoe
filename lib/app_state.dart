@@ -16,6 +16,9 @@ class AppSettings extends ChangeNotifier {
   int wins = 0;
   int losses = 0;
   int draws = 0;
+  bool panicLock = false; // shake or face-down locks the vault instantly
+  bool shareCompat =
+      false; // sharing uses a short-lived temp copy instead of streaming
 
   static Future<AppSettings> load() async {
     final s = AppSettings();
@@ -29,6 +32,8 @@ class AppSettings extends ChangeNotifier {
         s.wins = (m['wins'] as num?)?.toInt() ?? 0;
         s.losses = (m['losses'] as num?)?.toInt() ?? 0;
         s.draws = (m['draws'] as num?)?.toInt() ?? 0;
+        s.panicLock = m['panic'] == true;
+        s.shareCompat = m['shareCompat'] == true;
       }
     } catch (_) {
       // fall back to defaults
@@ -46,6 +51,8 @@ class AppSettings extends ChangeNotifier {
         'wins': wins,
         'losses': losses,
         'draws': draws,
+        'panic': panicLock,
+        'shareCompat': shareCompat,
       }));
     } catch (_) {
       // non-fatal
@@ -57,7 +64,10 @@ late VaultSession session;
 
 /// Owns the vault state and locks it when the app is backgrounded.
 class VaultSession with WidgetsBindingObserver {
-  VaultSession(this.settings);
+  VaultSession(this.settings) {
+    Native.onPanic = panic;
+    Native.onProgress = (op, d, t) => vault.progressTick(d, t);
+  }
 
   final AppSettings settings;
   final VaultController vault = VaultController();
@@ -68,6 +78,39 @@ class VaultSession with WidgetsBindingObserver {
   Timer? _timer;
 
   bool get unlocked => vault.unlocked;
+
+  /// Result of the last successful PIN check (which vault opened, whether old-format files need migrating).
+  PinResult? lastAuth;
+
+  /// True while another app is reading a shared file from us; the vault must stay open until we are back.
+  bool _sharing = false;
+  Timer? _shareTimer;
+
+  /// Call right before handing a file to the share sheet. Auto-lock is held back (at most 5 minutes)
+  /// so the receiving app can read the stream; when the user returns the share ends and its data is wiped.
+  void beginShare() {
+    _sharing = true;
+    _shareTimer?.cancel();
+    _shareTimer = Timer(const Duration(minutes: 5), () {
+      _sharing = false;
+      if (unlocked) lock();
+    });
+  }
+
+  void _endShare() {
+    if (!_sharing) return;
+    _sharing = false;
+    _shareTimer?.cancel();
+    Timer(const Duration(seconds: 20), () => Native.endShare());
+  }
+
+  /// Panic lock: wipe everything now and go back to the game.
+  void panic() {
+    if (unlocked) lock();
+  }
+
+  /// Keeps the shake / face-down sensor on only while the vault is open and the setting is enabled.
+  void syncPanic() => Native.setPanic(unlocked && settings.panicLock);
 
   /// Wrap anything that opens another Android screen (pickers, camera, delete dialog) so it doesn't trigger a lock.
   Future<T> external<T>(Future<T> Function() f) async {
@@ -85,8 +128,14 @@ class VaultSession with WidgetsBindingObserver {
 
   void lock() {
     _timer?.cancel();
+    _shareTimer?.cancel();
+    _sharing = false;
     _pausedAt = null;
+    lastAuth = null;
     vault.lock();
+    Native
+        .lock(); // wipes the master key, decrypted caches, PDF handles and share copies on the native side
+    Native.setPanic(false);
     navKey.currentState?.popUntil((r) => r.isFirst);
   }
 
@@ -95,6 +144,13 @@ class VaultSession with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) {
       if (!unlocked) return;
       final now = DateTime.now();
+      // drop every decrypted image from memory the moment we leave the foreground
+      ThumbCache.clear();
+      PhotoCache.clear();
+      if (_sharing) {
+        _pausedAt = null;
+        return;
+      }
       if (_busy > 0) {
         _pausedAt = null;
         return;
@@ -102,7 +158,8 @@ class VaultSession with WidgetsBindingObserver {
       _timer?.cancel();
       final base = now.isBefore(_graceUntil) ? _graceUntil : now;
       _pausedAt = base;
-      final wait = base.difference(now) + Duration(seconds: settings.autoLockSec);
+      final wait =
+          base.difference(now) + Duration(seconds: settings.autoLockSec);
       if (wait <= Duration.zero) {
         lock();
       } else {
@@ -111,6 +168,7 @@ class VaultSession with WidgetsBindingObserver {
         });
       }
     } else if (state == AppLifecycleState.resumed) {
+      _endShare();
       _timer?.cancel();
       final p = _pausedAt;
       _pausedAt = null;

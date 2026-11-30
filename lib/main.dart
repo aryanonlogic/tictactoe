@@ -8,7 +8,8 @@ import 'ui.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+  await SystemChrome.setPreferredOrientations(
+      const [DeviceOrientation.portraitUp]);
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -36,7 +37,8 @@ class TicTacToeApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       navigatorKey: navKey,
       theme: buildTheme(),
-      builder: (context, child) => GlassBackground(child: child ?? const SizedBox.shrink()),
+      builder: (context, child) =>
+          GlassBackground(child: child ?? const SizedBox.shrink()),
       home: const SplashScreen(),
     );
   }

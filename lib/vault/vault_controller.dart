@@ -6,29 +6,69 @@ import 'package:flutter/foundation.dart';
 import '../native.dart';
 import 'models.dart';
 
+/// Progress of the background restore-to-gallery job.
+class RestoreProgress {
+  const RestoreProgress(
+      {required this.done,
+      required this.failed,
+      required this.total,
+      this.finished = false});
+  final int done;
+  final int failed;
+  final int total;
+  final bool finished;
+  double get fraction => total == 0 ? 1 : (done + failed) / total;
+}
+
+typedef ClashResolver = Future<ClashChoice> Function(String name);
+
 class VaultController extends ChangeNotifier {
   List<VaultItem> items = <VaultItem>[];
   List<VaultFolder> folders = <VaultFolder>[];
   bool unlocked = false;
   bool _loaded = false;
 
-  /// Non-null while a long operation runs; the UI shows a blocking scrim.
+  /// 'real' or 'decoy': which vault the PIN opened. Everything below operates on that vault only.
+  String profile = 'real';
+
+  /// Non-null while a short blocking operation runs; the UI shows a scrim.
   String? busy;
+  double? busyProgress;
+  String _baseBusy = '';
+
+  /// Background restore job (non-blocking). Null when idle.
+  final ValueNotifier<RestoreProgress?> restore =
+      ValueNotifier<RestoreProgress?>(null);
+  bool _cancelRestore = false;
+  int _restoreRun = 0;
+
+  /// Bumped whenever caches must be dropped (lock, background).
+  int cacheEpoch = 0;
+
+  bool get isDecoy => profile == 'decoy';
+
+  /// Test hook: puts the controller in an unlocked, loaded state with the given data.
+  @visibleForTesting
+  void debugSeed(List<VaultItem> its, List<VaultFolder> fs) {
+    items = its;
+    folders = fs;
+    _loaded = true;
+    unlocked = true;
+  }
 
   // ---------- lifecycle ----------
-  Future<void> unlock() async {
+  Future<void> unlock({String profile = 'real'}) async {
+    this.profile = profile;
     await _load();
     unlocked = true;
-    unawaited(Native.setSecure(true));
-    unawaited(Native.clearShareCache());
     notifyListeners();
   }
 
   void lock() {
     if (!unlocked && !_loaded) return;
     unlocked = false;
+    _cancelRestore = true;
     _scrub();
-    unawaited(Native.setSecure(false));
     notifyListeners();
   }
 
@@ -37,7 +77,10 @@ class VaultController extends ChangeNotifier {
     items = <VaultItem>[];
     folders = <VaultFolder>[];
     busy = null;
+    busyProgress = null;
+    cacheEpoch++;
     ThumbCache.clear();
+    PhotoCache.clear();
   }
 
   Future<void> _load() async {
@@ -64,7 +107,10 @@ class VaultController extends ChangeNotifier {
     }
     for (final it in its) {
       if (it.folder == null || !fs.any((f) => f.id == it.folder)) {
-        it.folder = it.isVideo ? kVideosFolder : kPicturesFolder;
+        if (it.kind != FileKind.image && it.kind != FileKind.video) {
+          _ensureFilesFolder(fs);
+        }
+        it.folder = defaultFolderFor(it);
         changed = true;
       }
     }
@@ -73,7 +119,15 @@ class VaultController extends ChangeNotifier {
     _loaded = true;
     if (changed) await _save();
     // Only ever clean up after an index was read successfully, so a read error can never wipe files.
-    if (raw != null) await Native.cleanupOrphans(items.map((e) => e.id).toList());
+    if (raw != null) {
+      await Native.cleanupOrphans(items.map((e) => e.id).toList());
+    }
+  }
+
+  void _ensureFilesFolder(List<VaultFolder> fs) {
+    if (!fs.any((f) => f.id == kFilesFolder)) {
+      fs.add(VaultFolder(id: kFilesFolder, name: 'Files', created: 0));
+    }
   }
 
   Future<void> _ensureLoaded() async {
@@ -81,7 +135,7 @@ class VaultController extends ChangeNotifier {
   }
 
   Future<void> _save() => Native.saveIndex(jsonEncode(<String, dynamic>{
-        'v': 1,
+        'v': 2,
         'folders': folders.map((e) => e.toJson()).toList(),
         'items': items.map((e) => e.toJson()).toList(),
       }));
@@ -92,23 +146,116 @@ class VaultController extends ChangeNotifier {
 
   Future<T> _withBusy<T>(String label, Future<T> Function() f) async {
     busy = label;
+    _baseBusy = label;
+    busyProgress = null;
     notifyListeners();
     try {
       return await f();
     } finally {
       busy = null;
+      busyProgress = null;
       notifyListeners();
     }
   }
 
+  /// Progress pushed from the native side (backup export / import).
+  void progressTick(int done, int total) {
+    if (busy == null) return;
+    busyProgress = total > 0 ? done / total : null;
+    busy = total > 0 ? '$_baseBusy $done of $total' : '$_baseBusy $done';
+    notifyListeners();
+  }
+
+  void _progress(String label, double? p) {
+    busy = label;
+    busyProgress = p;
+    notifyListeners();
+  }
+
+  // ---------- migration from the previous storage format ----------
+  /// Copies every file of the old format into the new one, verifying each copy by hash before the old file is removed.
+  /// Resumable: running it again after an interruption continues where it stopped. Returns (migrated, failed).
+  Future<({int migrated, int failed})> migrateLegacy() async {
+    final raw = await Native.legacyIndex();
+    if (raw == null || raw.isEmpty) {
+      await Native.finishMigration();
+      return (migrated: 0, failed: 0);
+    }
+    await _ensureLoaded();
+    final m = jsonDecode(raw) as Map<String, dynamic>;
+    final legacyItems = ((m['items'] as List?) ?? <dynamic>[])
+        .map((e) => VaultItem.fromJson(e as Map<String, dynamic>))
+        .toList();
+    final legacyFolders = ((m['folders'] as List?) ?? <dynamic>[])
+        .map((e) => VaultFolder.fromJson(e as Map<String, dynamic>))
+        .toList();
+    var ok = 0;
+    var bad = 0;
+    for (var i = 0; i < legacyItems.length; i++) {
+      final it = legacyItems[i];
+      _progress('Upgrading storage ${i + 1} of ${legacyItems.length}…',
+          legacyItems.isEmpty ? null : i / legacyItems.length);
+      var good = false;
+      try {
+        good = await Native.migrateBlob(it.id, it.hash);
+      } catch (_) {
+        good = false;
+      }
+      if (good) {
+        ok++;
+        if (byId(it.id) == null) items.add(it);
+      } else {
+        bad++;
+      }
+    }
+    for (final f in legacyFolders) {
+      if (folderById(f.id) == null) folders.add(f);
+    }
+    for (final it in items) {
+      if (it.folder == null || folderById(it.folder) == null) {
+        if (it.kind != FileKind.image && it.kind != FileKind.video) {
+          _ensureFilesFolder(folders);
+        }
+        it.folder = defaultFolderFor(it);
+      }
+    }
+    await _save();
+    if (bad == 0) await Native.finishMigration();
+    busy = null;
+    busyProgress = null;
+    notifyListeners();
+    return (migrated: ok, failed: bad);
+  }
+
   // ---------- queries ----------
   List<VaultItem> itemsIn(String? folderId) {
-    final l = folderId == null ? List<VaultItem>.of(items) : items.where((e) => e.folder == folderId).toList();
+    final l = folderId == null
+        ? List<VaultItem>.of(items)
+        : items.where((e) => e.folder == folderId).toList();
     l.sort((a, b) => b.added.compareTo(a.added));
     return l;
   }
 
-  int countIn(String folderId) => items.where((e) => e.folder == folderId).length;
+  int countIn(String folderId) =>
+      items.where((e) => e.folder == folderId).length;
+
+  /// Folders for display: built-ins first, then by name. The empty "Files" folder stays hidden until used.
+  List<VaultFolder> get visibleFolders {
+    final l = folders
+        .where((f) => f.id != kFilesFolder || countIn(f.id) > 0)
+        .toList();
+    int rank(VaultFolder f) => switch (f.id) {
+          kPicturesFolder => 0,
+          kVideosFolder => 1,
+          kFilesFolder => 2,
+          _ => 3
+        };
+    l.sort((a, b) {
+      final r = rank(a).compareTo(rank(b));
+      return r != 0 ? r : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return l;
+  }
 
   VaultItem? byId(String id) {
     for (final e in items) {
@@ -125,19 +272,54 @@ class VaultController extends ChangeNotifier {
     return null;
   }
 
+  VaultItem? _clash(String folder, String name, {String? exceptId}) {
+    final n = name.toLowerCase();
+    for (final e in items) {
+      if (e.folder == folder && e.id != exceptId && e.name.toLowerCase() == n) {
+        return e;
+      }
+    }
+    return null;
+  }
+
+  Set<String> _names(String folder) =>
+      items.where((e) => e.folder == folder).map((e) => e.name).toSet();
+
   // ---------- import ----------
-  Future<ImportReport> importUris(List<String> uris, {String? folderId}) {
-    return _withBusy('Importing ${uris.length} file${uris.length == 1 ? '' : 's'}…', () async {
+  /// Imports [uris] in small batches (so progress is live and nothing hangs). A name clash in the target folder is
+  /// resolved through [onClash] (Replace / Keep both / Skip); without it both are kept.
+  Future<ImportReport> importUris(List<String> uris,
+      {String? folderId, ClashResolver? onClash}) {
+    return _withBusy(
+        'Importing ${uris.length} file${uris.length == 1 ? '' : 's'}…',
+        () async {
       await _ensureLoaded();
       final report = ImportReport();
-      final res = await Native.importUris(uris, items.map((e) => e.hash).toList());
+      const batch = 4;
+      final results = <Map<dynamic, dynamic>>[];
+      final known = items.map((e) => e.hash).toList();
+      for (var i = 0; i < uris.length; i += batch) {
+        final part =
+            uris.sublist(i, i + batch > uris.length ? uris.length : i + batch);
+        _progress('Importing ${i + 1}–${i + part.length} of ${uris.length}…',
+            i / uris.length);
+        final res = await Native.importUris(part, known);
+        for (final m in res) {
+          if (m['ok'] == true) known.add(m['hash'] as String);
+        }
+        results.addAll(res);
+        if (!unlocked) break;
+      }
       // The vault may have been locked while Kotlin worked; reload the on-disk index before merging.
       await _ensureLoaded();
       final now = DateTime.now().millisecondsSinceEpoch;
       var n = 0;
-      for (final m in res) {
+      final dropped = <String>[];
+      var all = ClashChoice.keepBoth;
+      var haveAll = false;
+      for (final m in results) {
         if (m['ok'] == true) {
-          items.add(VaultItem(
+          final item = VaultItem(
             id: m['id'] as String,
             name: (m['name'] as String?) ?? 'file',
             mime: m['mime'] as String,
@@ -145,18 +327,46 @@ class VaultController extends ChangeNotifier {
             size: (m['size'] as num).toInt(),
             hash: m['hash'] as String,
             added: now + n++,
-            folder: folderId ?? (m['type'] == 'video' ? kVideosFolder : kPicturesFolder),
             durMs: (m['dur'] as num?)?.toInt() ?? 0,
-          ));
+          );
+          if (folderId == null &&
+              item.kind != FileKind.image &&
+              item.kind != FileKind.video) {
+            _ensureFilesFolder(folders);
+          }
+          item.folder = folderId ?? defaultFolderFor(item);
+          final existing = _clash(item.folder!, item.name);
+          if (existing != null) {
+            var choice = all;
+            if (!haveAll) {
+              choice = onClash == null
+                  ? ClashChoice.keepBoth
+                  : await onClash(item.name);
+            }
+            switch (choice) {
+              case ClashChoice.skip:
+                dropped.add(item.id);
+                report.duplicates++;
+                continue;
+              case ClashChoice.replace:
+                items.remove(existing);
+                dropped.add(existing.id);
+              case ClashChoice.keepBoth:
+                item.name = uniqueName(item.name, _names(item.folder!));
+            }
+          }
+          items.add(item);
           report.imported++;
           report.verifiedSources.add(m['uri'] as String);
         } else if (m['dup'] == true) {
           report.duplicates++;
         } else {
-          report.errors.add('${m['name'] ?? 'file'}: ${m['error'] ?? 'unknown error'}');
+          report.errors
+              .add('${m['name'] ?? 'file'}: ${m['error'] ?? 'unknown error'}');
         }
       }
-      if (report.imported > 0) await _save();
+      if (report.imported > 0 || dropped.isNotEmpty) await _save();
+      if (dropped.isNotEmpty) await Native.deleteBlobs(dropped);
       _scrubIfLocked();
       return report;
     });
@@ -166,7 +376,8 @@ class VaultController extends ChangeNotifier {
   String? validateFolderName(String name, {String? exceptId}) {
     final t = name.trim();
     if (t.isEmpty) return 'Name can’t be empty';
-    final clash = folders.any((f) => f.id != exceptId && f.name.toLowerCase() == t.toLowerCase());
+    final clash = folders.any(
+        (f) => f.id != exceptId && f.name.toLowerCase() == t.toLowerCase());
     return clash ? 'A folder with that name already exists' : null;
   }
 
@@ -202,25 +413,51 @@ class VaultController extends ChangeNotifier {
         items.removeWhere((e) => e.folder == id);
       } else {
         for (final e in inside) {
-          e.folder = e.isVideo ? kVideosFolder : kPicturesFolder;
+          if (e.kind != FileKind.image && e.kind != FileKind.video) {
+            _ensureFilesFolder(folders);
+          }
+          e.folder = defaultFolderFor(e);
         }
       }
       folders.removeWhere((f) => f.id == id);
       await _save();
-      if (deleteFiles && inside.isNotEmpty) await Native.deleteBlobs(inside.map((e) => e.id).toList());
+      if (deleteFiles && inside.isNotEmpty) {
+        await Native.deleteBlobs(inside.map((e) => e.id).toList());
+      }
       _scrubIfLocked();
     });
   }
 
   // ---------- items ----------
-  Future<void> moveItems(List<String> ids, String? folderId) async {
+  /// Index-only move (instant). Name clashes in the target folder go through [onClash].
+  /// Returns how many files actually moved.
+  Future<int> moveItems(List<String> ids, String folderId,
+      {ClashResolver? onClash}) async {
     await _ensureLoaded();
+    var moved = 0;
+    final toDelete = <String>[];
+    var all = ClashChoice.keepBoth;
     for (final id in ids) {
       final it = byId(id);
-      if (it != null) it.folder = folderId;
+      if (it == null || it.folder == folderId) continue;
+      final existing = _clash(folderId, it.name);
+      if (existing != null) {
+        final choice = onClash == null ? all : await onClash(it.name);
+        if (choice == ClashChoice.skip) continue;
+        if (choice == ClashChoice.replace) {
+          items.remove(existing);
+          toDelete.add(existing.id);
+        } else {
+          it.name = uniqueName(it.name, _names(folderId));
+        }
+      }
+      it.folder = folderId;
+      moved++;
     }
     await _save();
+    if (toDelete.isNotEmpty) await Native.deleteBlobs(toDelete);
     notifyListeners();
+    return moved;
   }
 
   Future<void> renameItem(String id, String name) async {
@@ -243,82 +480,205 @@ class VaultController extends ChangeNotifier {
     });
   }
 
-  /// Copies items into the public gallery (verified by hash), then removes them from the vault. Returns restored count.
-  Future<int> restoreItems(List<String> ids) {
-    return _withBusy('Restoring…', () async {
-      await _ensureLoaded();
-      final payload = <Map<String, String>>[];
-      for (final id in ids) {
-        final it = byId(id);
-        if (it != null) payload.add({'id': it.id, 'name': it.name, 'mime': it.mime, 'hash': it.hash});
+  // ---------- restore to the gallery (background, chunked, verified) ----------
+  bool get restoring => restore.value != null && !(restore.value!.finished);
+
+  void cancelRestore() => _cancelRestore = true;
+
+  /// Copies files to the public gallery in chunks (at most 8 files or ~48 MB each), off the UI. Each file is
+  /// removed from the vault only after the native side verified the copy by SHA-256; the index is saved after
+  /// every chunk, so stopping at any point loses nothing. The UI stays usable: watch [restore] for progress.
+  Future<({int restored, int failed})> restoreItems(List<String> ids) async {
+    if (restoring) return (restored: 0, failed: 0);
+    await _ensureLoaded();
+    final run = ++_restoreRun;
+    _cancelRestore = false;
+    final all = ids.where((id) => byId(id) != null).toList();
+    var done = 0;
+    var failed = 0;
+    restore.value = RestoreProgress(done: 0, failed: 0, total: all.length);
+    var i = 0;
+    while (i < all.length && !_cancelRestore && unlocked) {
+      final chunk = <String>[];
+      var bytes = 0;
+      while (i < all.length &&
+          chunk.length < 8 &&
+          (chunk.isEmpty || bytes < 48 * 1024 * 1024)) {
+        final it = byId(all[i]);
+        if (it != null) {
+          chunk.add(it.id);
+          bytes += it.size;
+        }
+        i++;
       }
-      final ok = await Native.restore(payload);
-      await _ensureLoaded();
+      final payload = <Map<String, String>>[
+        for (final id in chunk)
+          {
+            'id': id,
+            'name': byId(id)!.name,
+            'mime': byId(id)!.mime,
+            'hash': byId(id)!.hash
+          },
+      ];
+      List<String> ok;
+      try {
+        ok = await Native.restore(payload);
+      } catch (_) {
+        ok = <String>[];
+      }
+      if (!unlocked) break;
       if (ok.isNotEmpty) {
         final set = ok.toSet();
         items.removeWhere((e) => set.contains(e.id));
         await _save();
         await Native.deleteBlobs(ok);
       }
-      _scrubIfLocked();
-      return ok.length;
-    });
+      done += ok.length;
+      failed += chunk.length - ok.length;
+      if (run == _restoreRun) {
+        restore.value =
+            RestoreProgress(done: done, failed: failed, total: all.length);
+      }
+      notifyListeners();
+      await Future<void>.delayed(
+          Duration.zero); // let the UI breathe between chunks
+    }
+    if (run == _restoreRun) {
+      restore.value = RestoreProgress(
+          done: done, failed: failed, total: all.length, finished: true);
+    }
+    _scrubIfLocked();
+    return (restored: done, failed: failed);
   }
 
-  /// Restores every file to the gallery in batches of 8. Each batch is verified (hash) by the native side,
-  /// removed from the vault only if it verified, and the index is saved after every batch, so an interruption
-  /// never loses anything.
-  Future<({int restored, int failed})> restoreAll() {
-    return _withBusy('Restoring…', () async {
+  Future<({int restored, int failed})> restoreAll() =>
+      restoreItems(items.map((e) => e.id).toList());
+
+  void dismissRestore() => restore.value = null;
+
+  // ---------- duplicates ----------
+  /// Groups by size first (cheap), then confirms with the SHA-256 stored in the encrypted index
+  /// (computed natively for any file that has none). Nothing is deleted here: the user confirms.
+  Future<List<DupGroup>> findDuplicates() async {
+    await _ensureLoaded();
+    final bySize = <int, List<VaultItem>>{};
+    for (final it in items) {
+      bySize.putIfAbsent(it.size, () => <VaultItem>[]).add(it);
+    }
+    final groups = <DupGroup>[];
+    for (final e in bySize.entries) {
+      if (e.value.length < 2) continue;
+      final byHash = <String, List<VaultItem>>{};
+      for (final it in e.value) {
+        var h = it.hash;
+        if (h.length != 64) {
+          try {
+            h = (await Native.hashBlob(it.id)) ?? h;
+          } catch (_) {}
+        }
+        byHash.putIfAbsent(h, () => <VaultItem>[]).add(it);
+      }
+      for (final g in byHash.entries) {
+        if (g.value.length > 1) {
+          g.value.sort((a, b) => a.added.compareTo(b.added));
+          groups.add(DupGroup(g.key, e.key, g.value));
+        }
+      }
+    }
+    groups.sort(
+        (a, b) => (b.size * b.items.length).compareTo(a.size * a.items.length));
+    return groups;
+  }
+
+  // ---------- sharing out ----------
+  Future<void> shareItems(List<String> ids, {bool compat = false}) async {
+    final payload = <Map<String, String>>[];
+    for (final id in ids) {
+      final it = byId(id);
+      if (it != null) {
+        payload.add({'id': it.id, 'name': it.name, 'mime': it.mime});
+      }
+    }
+    if (payload.isNotEmpty) await Native.share(payload, compat: compat);
+  }
+
+  // ---------- backup ----------
+  Future<void> exportBackup(String uri, String pass) {
+    return _withBusy('Exporting backup…', () async {
       await _ensureLoaded();
-      final all = items.map((e) => e.id).toList();
-      var restored = 0;
-      var failed = 0;
-      const chunkSize = 8;
-      for (var i = 0; i < all.length; i += chunkSize) {
-        final end = i + chunkSize > all.length ? all.length : i + chunkSize;
-        final chunk = all.sublist(i, end);
-        busy = 'Restoring ${i + 1}–$end of ${all.length}…';
-        notifyListeners();
-        await _ensureLoaded();
-        final payload = <Map<String, String>>[];
-        for (final id in chunk) {
-          final it = byId(id);
-          if (it != null) payload.add({'id': it.id, 'name': it.name, 'mime': it.mime, 'hash': it.hash});
-        }
-        final ok = await Native.restore(payload);
-        await _ensureLoaded();
-        if (ok.isNotEmpty) {
-          final set = ok.toSet();
-          items.removeWhere((e) => set.contains(e.id));
-          await _save();
-          await Native.deleteBlobs(ok);
-        }
-        restored += ok.length;
-        failed += chunk.length - ok.length;
-      }
-      _scrubIfLocked();
-      return (restored: restored, failed: failed);
+      await Native.backupExport(
+          uri,
+          pass,
+          jsonEncode(<String, dynamic>{
+            'v': 2,
+            'folders': folders.map((e) => e.toJson()).toList(),
+            'items': items.map((e) => e.toJson()).toList(),
+          }),
+          items.map((e) => e.id).toList());
     });
   }
 
-  Future<void> shareItems(List<String> ids) {
-    return _withBusy('Preparing…', () async {
-      final payload = <Map<String, String>>[];
-      for (final id in ids) {
-        final it = byId(id);
-        if (it != null) payload.add({'id': it.id, 'name': it.name, 'mime': it.mime});
+  /// Merges a backup into this vault. Every imported file is re-verified against the hash recorded in the backup index.
+  Future<({int imported, int skipped, int failed})> importBackup(
+      String uri, String pass) {
+    return _withBusy('Restoring backup…', () async {
+      await _ensureLoaded();
+      final r = await Native.backupImport(uri, pass);
+      await _ensureLoaded();
+      final m = jsonDecode(r.indexJson) as Map<String, dynamic>;
+      final bFolders = ((m['folders'] as List?) ?? <dynamic>[])
+          .map((e) => VaultFolder.fromJson(e as Map<String, dynamic>))
+          .toList();
+      final bItems = ((m['items'] as List?) ?? <dynamic>[])
+          .map((e) => VaultItem.fromJson(e as Map<String, dynamic>))
+          .toList();
+      var imported = 0;
+      var failed = 0;
+      final bad = <String>[];
+      for (final it in bItems) {
+        final got = r.hashes[it.id];
+        if (got == null) {
+          continue; // already present (skipped) or not in the file
+        }
+        if (got != it.hash || byId(it.id) != null) {
+          bad.add(it.id);
+          failed++;
+          continue;
+        }
+        if (folderById(it.folder) == null) {
+          final f = bFolders.where((x) => x.id == it.folder).firstOrNull;
+          if (f != null) {
+            folders.add(f);
+          } else {
+            if (it.kind != FileKind.image && it.kind != FileKind.video) {
+              _ensureFilesFolder(folders);
+            }
+            it.folder = defaultFolderFor(it);
+            if (folderById(it.folder) == null) {
+              folders.add(
+                  VaultFolder(id: it.folder!, name: it.folder!, created: 0));
+            }
+          }
+        }
+        items.add(it);
+        imported++;
       }
-      if (payload.isNotEmpty) await Native.share(payload);
+      // blobs that arrived without a matching index entry or failed verification must not stay behind
+      final stray = r.hashes.keys.where((id) => byId(id) == null).toList();
+      await _save();
+      if (stray.isNotEmpty) await Native.deleteBlobs(stray);
+      _scrubIfLocked();
+      return (imported: imported, skipped: r.skipped.length, failed: failed);
     });
   }
 
   Future<void> wipe() {
     return _withBusy('Clearing vault…', () async {
       await Native.wipeAll();
-      items = <VaultItem>[];
-      folders = <VaultFolder>[];
       ThumbCache.clear();
+      PhotoCache.clear();
+      _loaded = false;
+      await _load();
     });
   }
 }

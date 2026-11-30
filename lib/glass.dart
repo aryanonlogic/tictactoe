@@ -37,7 +37,11 @@ class _BackdropPainter extends CustomPainter {
         ),
     );
     void pool(Offset c, double r, Color color) {
-      canvas.drawCircle(c, r, Paint()..shader = ui.Gradient.radial(c, r, [color, color.withAlpha(0)]));
+      canvas.drawCircle(
+          c,
+          r,
+          Paint()
+            ..shader = ui.Gradient.radial(c, r, [color, color.withAlpha(0)]));
     }
 
     final w = size.width;
@@ -86,7 +90,9 @@ class GlassPanel extends StatelessWidget {
                   ? const [Color(0x40FFFFFF), Color(0x1AFFFFFF)]
                   : const [Color(0xB3FFFFFF), Color(0x73FFFFFF)],
             ),
-            border: Border.all(color: dark ? const Color(0x33FFFFFF) : const Color(0xCCFFFFFF)),
+            border: Border.all(
+                color:
+                    dark ? const Color(0x33FFFFFF) : const Color(0xCCFFFFFF)),
           ),
           child: Material(
             type: MaterialType.transparency,
@@ -122,7 +128,8 @@ class GlassBar extends StatelessWidget {
 }
 
 class GlassIconButton extends StatelessWidget {
-  const GlassIconButton({super.key, required this.icon, required this.onPressed, this.tooltip});
+  const GlassIconButton(
+      {super.key, required this.icon, required this.onPressed, this.tooltip});
 
   final IconData icon;
   final VoidCallback? onPressed;
@@ -139,7 +146,8 @@ class GlassIconButton extends StatelessWidget {
             color: const Color(0x8CFFFFFF),
             border: Border.all(color: const Color(0xCCFFFFFF)),
           ),
-          child: IconButton(onPressed: onPressed, icon: Icon(icon), tooltip: tooltip),
+          child: IconButton(
+              onPressed: onPressed, icon: Icon(icon), tooltip: tooltip),
         ),
       ),
     );
@@ -161,14 +169,17 @@ Future<T?> showGlassDialog<T>({
     pageBuilder: (ctx, anim, secondary) => Stack(
       fit: StackFit.expand,
       children: [
-        BackdropFilter(filter: ui.ImageFilter.blur(sigmaX: 7, sigmaY: 7), child: const SizedBox.expand()),
+        BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+            child: const SizedBox.expand()),
         builder(ctx),
       ],
     ),
     transitionBuilder: (ctx, anim, secondary, child) => FadeTransition(
       opacity: CurvedAnimation(parent: anim, curve: Curves.easeOut),
       child: ScaleTransition(
-        scale: Tween<double>(begin: 0.96, end: 1).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
+        scale: Tween<double>(begin: 0.96, end: 1)
+            .animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
         child: child,
       ),
     ),
@@ -206,7 +217,9 @@ Future<T?> showGlassSheet<T>({
                 Container(
                   width: 38,
                   height: 4,
-                  decoration: BoxDecoration(color: const Color(0x4D000000), borderRadius: BorderRadius.circular(2)),
+                  decoration: BoxDecoration(
+                      color: const Color(0x4D000000),
+                      borderRadius: BorderRadius.circular(2)),
                 ),
                 const SizedBox(height: 10),
                 Flexible(child: builder(ctx)),
