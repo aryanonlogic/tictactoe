@@ -1,7 +1,7 @@
 name: tictactoe
 description: Tic Tac Toe with a private, encrypted vault.
 publish_to: "none"
-version: 1.1.0+101
+version: 1.2.0+110
 
 environment:
   sdk: ">=3.5.0 <4.0.0"

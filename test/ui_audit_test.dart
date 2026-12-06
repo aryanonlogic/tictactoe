@@ -116,6 +116,10 @@ void _mockChannels() {
         return _png;
       case 'pdfOpen':
         return <String, Object?>{'handle': 1, 'pages': 2};
+      case 'pdfPage':
+        return _png;
+      case 'pdfClose':
+        return null;
       case 'pdfSize':
         return <Object?>[595.0, 842.0];
       case 'verifyPin':
@@ -1067,6 +1071,121 @@ void main() {
         await tester.fling(find.byType(PageView), const Offset(-300, 0), 2000);
         await settle(tester);
         expect(find.textContaining('2 of 3'), findsOneWidget);
+      });
+
+      group('pdf zoom', () {
+        double colWidth(WidgetTester t) => t
+            .widget<SizedBox>(find
+                .descendant(
+                    of: find.byType(SingleChildScrollView),
+                    matching: find.byType(SizedBox))
+                .first)
+            .width!;
+
+        List<VaultItem> mixed() => <VaultItem>[
+              session.vault.items.first,
+              session.vault
+                  .itemsIn('files')
+                  .firstWhere((e) => e.kind == FileKind.pdf),
+              session.vault.items.skip(1).first,
+            ];
+
+        Future<void> openPdf(WidgetTester t, Size size) async {
+          _size(t, size);
+          await t.pumpWidget(_app(ViewerScreen(items: mixed(), index: 1), 1));
+          await t.pump(const Duration(milliseconds: 600));
+          await t.pump(const Duration(milliseconds: 600));
+        }
+
+        Future<void> pinch(
+            WidgetTester t, Offset c, double from, double to) async {
+          final a = await t.startGesture(c - Offset(from / 2, 0), pointer: 11);
+          final b = await t.startGesture(c + Offset(from / 2, 0), pointer: 12);
+          const steps = 8;
+          for (var k = 1; k <= steps; k++) {
+            final d = from + (to - from) * k / steps;
+            await a.moveTo(c - Offset(d / 2, 0));
+            await b.moveTo(c + Offset(d / 2, 0));
+            await t.pump(const Duration(milliseconds: 16));
+          }
+          await a.up();
+          await b.up();
+          await t.pump(const Duration(milliseconds: 600));
+        }
+
+        Future<void> dtap(WidgetTester t, Offset c) async {
+          await t.tapAt(c, pointer: 31);
+          await t.pump(const Duration(milliseconds: 60));
+          await t.tapAt(c, pointer: 32);
+          await t.pump(const Duration(milliseconds: 50));
+          await t.pump(const Duration(milliseconds: 400));
+        }
+
+        for (final size in const <Size>[
+          Size(320, 480),
+          Size(360, 740),
+          Size(480, 320),
+          Size(1280, 720),
+        ]) {
+          testWidgets(
+              'pinch out zooms in, pinch in zooms out, double tap toggles @ ${size.width.toInt()}x${size.height.toInt()}',
+              (tester) async {
+            await openPdf(tester, size);
+            final w = size.width;
+            expect(colWidth(tester), closeTo(w, 0.5));
+            final c = Offset(w / 2, size.height / 2);
+            await pinch(tester, c, 60, 200);
+            final z1 = colWidth(tester);
+            expect(z1, greaterThan(w * 2), reason: 'pinch out zoomed in');
+            expect(z1, lessThanOrEqualTo(w * kPdfMaxZoom + 0.5));
+            await pinch(tester, c, 200, 60);
+            expect(colWidth(tester), lessThan(z1),
+                reason: 'pinch in zoomed out');
+            await pinch(tester, c, 200, 20);
+            expect(colWidth(tester), closeTo(w, 0.5),
+                reason: 'snaps back to fit');
+            await dtap(tester, c);
+            expect(colWidth(tester), closeTo(w * 2.5, 1));
+            await dtap(tester, c);
+            expect(colWidth(tester), closeTo(w, 1));
+            expect(tester.takeException(), isNull);
+          });
+        }
+
+        testWidgets(
+            'not zoomed: swipe changes the file; zoomed: pan first, the file changes only at the page edge',
+            (tester) async {
+          await openPdf(tester, const Size(360, 740));
+          Future<void> settleAll() async {
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 700));
+            await tester.pump(const Duration(milliseconds: 700));
+            await tester.pump(const Duration(milliseconds: 600));
+          }
+
+          await tester.fling(find.byType(PageView), const Offset(300, 0), 2000);
+          await settleAll();
+          expect(find.textContaining('1 of 3'), findsOneWidget,
+              reason: 'unzoomed swipe goes to the previous file');
+          await tester.fling(
+              find.byType(PageView), const Offset(-300, 0), 2000);
+          await settleAll();
+          expect(find.textContaining('2 of 3'), findsOneWidget);
+          await dtap(tester, const Offset(180, 370));
+          expect(colWidth(tester), closeTo(900, 1));
+          await tester.drag(find.byType(PageView), const Offset(-150, 0));
+          await settleAll();
+          expect(find.textContaining('2 of 3'), findsOneWidget,
+              reason: 'panning the zoomed page does not swipe files');
+          for (var k = 0;
+              k < 8 && find.textContaining('3 of 3').evaluate().isEmpty;
+              k++) {
+            await tester.drag(find.byType(PageView), const Offset(-150, 0));
+            await settleAll();
+          }
+          expect(find.textContaining('3 of 3'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        });
       });
 
       testWidgets(

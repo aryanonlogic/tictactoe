@@ -144,3 +144,9 @@ Runs in order: 1) UI audit (test/ui_audit_test.dart), 2) flutter analyze, 3) uni
 - Zoomed photo: pan moves the image; a one-finger push outward at the left/right image edge hands over to the pager. Pinch/double-tap untouched.
 - Players/PDF start only when the pager has settled (`_ready`); the old one is disposed as soon as the page changes. Move/Delete/Restore drop the item from the list and keep the index valid.
 - Tests: `viewer swipe` group in test/ui_audit_test.dart (uses `ViewerScreen.debugVideoBuilder` probe + PNG getPhoto mock) and a `viewer-video` screen in the layout audit.
+
+## Update 2026-12-06 (2): PDF zoom, video formats, version
+- PDF viewer zoom (viewer.dart `_PdfPageState`): raw-pointer pinch (two fingers, focal-point preserving, max 4x), raw-pointer double tap (1x <-> 2.5x, animated), pan via horizontal scroller + page list. Pager is locked for the whole pinch (`onZoom(true)`), and while zoomed the file changes only when a one-finger push goes outward at the left/right edge. Render resolution steps up after the gesture ends. Tests: `pdf zoom` group in test/ui_audit_test.dart.
+- Video: VideoViewFactory uses DefaultExtractorsFactory + AviExtractor (not in the default list), CBR seeking, decoder fallback on. Static guard test/video_formats_test.dart. Kotlin is only compiled on CI.
+- Secret hold was already raw-pointer (lib/game/secret_hold.dart, 3 s, slop 18, light haptic, tests in test/secret_hold_test.dart).
+- Version 1.2.0+110 in pubspec (CI overrides the build number with 101 + run number; last installed CI build was run 8).

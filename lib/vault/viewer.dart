@@ -399,7 +399,11 @@ class _ViewerPage extends StatelessWidget {
       case FileKind.video:
         return _VideoPage(item: item, active: active, onDragStart: onDragStart);
       case FileKind.pdf:
-        return _PdfPage(item: item, active: active);
+        return _PdfPage(
+            item: item,
+            active: active,
+            onZoom: onZoom,
+            onDragStart: onDragStart);
       case FileKind.other:
         return _FilePage(item: item);
     }
@@ -711,20 +715,55 @@ class _FilePage extends StatelessWidget {
 }
 
 class _PdfPage extends StatefulWidget {
-  const _PdfPage({required this.item, required this.active});
+  const _PdfPage(
+      {required this.item,
+      required this.active,
+      required this.onZoom,
+      required this.onDragStart});
   final VaultItem item;
   final bool active;
+  final ValueChanged<bool> onZoom;
+  final VoidCallback onDragStart;
 
   @override
   State<_PdfPage> createState() => _PdfPageState();
 }
 
-class _PdfPageState extends State<_PdfPage> {
+/// Highest PDF zoom (times the fit-to-width size).
+const double kPdfMaxZoom = 4;
+
+class _PdfPageState extends State<_PdfPage>
+    with SingleTickerProviderStateMixin {
   PdfDoc? _doc;
   Object? _error;
   bool _opening = false;
   final Map<int, Future<Uint8List?>> _pages = <int, Future<Uint8List?>>{};
   List<double> _ratio = <double>[1, 1.414];
+
+  // zoom: the page column is laid out `_zoom` times wider than the window inside a horizontal scroller;
+  // pinch (two raw pointers), double tap and pan all work on those two scroll controllers.
+  final ScrollController _h = ScrollController();
+  final ScrollController _v = ScrollController();
+  late final AnimationController _anim = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 220));
+  double _zoom = 1;
+  double _res =
+      1; // render-resolution bucket, only changes when a zoom gesture ends
+  bool _pinching = false;
+  final Map<int, Offset> _pts = <int, Offset>{};
+  double _startDist = 1;
+  double _startZoom = 1;
+  double? _pendH, _pendV;
+  Offset _dtPos = Offset.zero;
+  bool _edge = false;
+  // double tap, detected from raw pointers (no gesture arena, so a pinch can never leave it confused)
+  bool _tapOk = false;
+  Duration _downAt = Duration.zero;
+  Offset _downPos = Offset.zero;
+  Duration? _lastTapAt;
+  Offset _lastTapPos = Offset.zero;
+
+  bool get zoomedIn => _zoom > 1.02;
 
   @override
   void didChangeDependencies() {
@@ -762,17 +801,159 @@ class _PdfPageState extends State<_PdfPage> {
     }
   }
 
-  void _close() {
+  void _close({bool notify = true}) {
     final d = _doc;
     _doc = null;
     _pages.clear();
+    _anim.stop();
+    _pts.clear();
+    _pinching = false;
+    if (_zoom != 1) {
+      _zoom = 1;
+      _res = 1;
+      if (notify) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onZoom(false);
+        });
+      }
+    }
     if (d != null) unawaited(Native.pdfClose(d.handle));
   }
 
   @override
   void dispose() {
-    _close();
+    _close(notify: false);
+    _anim.dispose();
+    _h.dispose();
+    _v.dispose();
     super.dispose();
+  }
+
+  /// Sets the zoom keeping the content point under [focal] (window coordinates) fixed.
+  void _applyZoom(double z, Offset focal) {
+    z = z.clamp(1.0, kPdfMaxZoom);
+    if ((z - _zoom).abs() < 0.0005) return;
+    final ratio = z / _zoom;
+    final h = _pendH ?? (_h.hasClients ? _h.offset : 0.0);
+    final v = _pendV ?? (_v.hasClients ? _v.offset : 0.0);
+    _pendH = (h + focal.dx) * ratio - focal.dx;
+    _pendV = (v + focal.dy) * ratio - focal.dy;
+    final wasZoomed = zoomedIn;
+    setState(() => _zoom = z);
+    if (wasZoomed != zoomedIn) widget.onZoom(zoomedIn);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ph = _pendH, pv = _pendV;
+      _pendH = _pendV = null;
+      if (!mounted) return;
+      if (ph != null && _h.hasClients) {
+        _h.jumpTo(ph.clamp(0.0, _h.position.maxScrollExtent));
+      }
+      if (pv != null && _v.hasClients) {
+        _v.jumpTo(pv.clamp(0.0, _v.position.maxScrollExtent));
+      }
+    });
+  }
+
+  void _settleRes() {
+    if (_zoom < 1.02 && _zoom != 1) _applyZoom(1, Offset.zero);
+    final r = _zoom > 1.6 ? 2.5 : 1.0;
+    if (r != _res) {
+      setState(() {
+        _res = r;
+        _pages.clear();
+      });
+    }
+  }
+
+  void _down(PointerDownEvent e) {
+    _pts[e.pointer] = e.localPosition;
+    if (_pts.length == 1) {
+      _tapOk = true;
+      _downAt = e.timeStamp;
+      _downPos = e.localPosition;
+    } else {
+      _tapOk = false;
+      _lastTapAt = null;
+    }
+    if (_pts.length == 2) {
+      _anim.stop();
+      final p = _pts.values.toList();
+      _startDist = math.max(1.0, (p[0] - p[1]).distance);
+      _startZoom = _zoom;
+      setState(() => _pinching = true);
+      // lock the file pager for the whole pinch, so spreading two fingers can never swipe files
+      widget.onZoom(true);
+    }
+  }
+
+  void _move(PointerMoveEvent e) {
+    if (!_pts.containsKey(e.pointer)) return;
+    _pts[e.pointer] = e.localPosition;
+    if (_tapOk && (e.localPosition - _downPos).distance > 18) _tapOk = false;
+    if (_pinching && _pts.length >= 2) {
+      final p = _pts.values.take(2).toList();
+      final dist = math.max(1.0, (p[0] - p[1]).distance);
+      _applyZoom(_startZoom * dist / _startDist, (p[0] + p[1]) / 2);
+      return;
+    }
+    // one finger on a zoomed page that is already at its left/right edge and pushes outward: swipe files
+    if (_pts.length != 1 || !zoomedIn || !_h.hasClients) return;
+    if (!_edge) {
+      final dx = e.delta.dx;
+      if (dx == 0 || dx.abs() < e.delta.dy.abs()) return;
+      final atLeft = _h.offset <= 0.5;
+      final atRight = _h.offset >= _h.position.maxScrollExtent - 0.5;
+      if (!((dx > 0 && atLeft) || (dx < 0 && atRight))) return;
+      _edge = true;
+      widget.onDragStart();
+    }
+  }
+
+  void _up(PointerEvent e) {
+    _pts.remove(e.pointer);
+    if (_pts.isEmpty) {
+      _edge = false;
+      if (e is PointerUpEvent &&
+          _tapOk &&
+          e.timeStamp - _downAt < const Duration(milliseconds: 300)) {
+        final last = _lastTapAt;
+        if (last != null &&
+            e.timeStamp - last < const Duration(milliseconds: 350) &&
+            (e.localPosition - _lastTapPos).distance < 48) {
+          _lastTapAt = null;
+          _dtPos = e.localPosition;
+          _doubleTap();
+        } else {
+          _lastTapAt = e.timeStamp;
+          _lastTapPos = e.localPosition;
+        }
+      } else {
+        _lastTapAt = null;
+      }
+      _tapOk = false;
+    }
+    if (_pinching && _pts.length < 2) {
+      setState(() => _pinching = false);
+      _settleRes();
+      widget.onZoom(zoomedIn);
+    }
+  }
+
+  void _doubleTap() {
+    final target = _zoom > 1.3 ? 1.0 : 2.5;
+    final from = _zoom;
+    final focal = _dtPos;
+    _anim
+      ..stop()
+      ..reset();
+    void tick() => _applyZoom(
+        from + (target - from) * Curves.easeOutCubic.transform(_anim.value),
+        focal);
+    _anim.addListener(tick);
+    _anim.forward().whenComplete(() {
+      _anim.removeListener(tick);
+      if (mounted) _settleRes();
+    });
   }
 
   @override
@@ -789,53 +970,76 @@ class _PdfPageState extends State<_PdfPage> {
               height: 28,
               child: CircularProgressIndicator(strokeWidth: 2, color: kInk)));
     }
-    final width = MediaQuery.sizeOf(context).width;
-    final px = (width * MediaQuery.devicePixelRatioOf(context))
-        .clamp(600, 1600)
-        .toInt();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final top = MediaQuery.paddingOf(context).top + 64;
     final aspect =
         _ratio.length == 2 && _ratio[0] > 0 ? _ratio[1] / _ratio[0] : 1.414;
-    return ListView.builder(
-      padding: EdgeInsets.fromLTRB(
-          Sp.x12, MediaQuery.paddingOf(context).top + 64, Sp.x12, 120),
-      itemCount: d.pages,
-      itemBuilder: (context, i) {
-        final f = _pages.putIfAbsent(
-            i,
-            () =>
-                Native.pdfPage(d.handle, i, px).catchError((Object _) => null));
-        return Padding(
-          padding: const EdgeInsets.only(bottom: Sp.x12),
-          child: AspectRatio(
-            aspectRatio: 1 / aspect,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(Rad.xs),
-                  boxShadow: Elev.low),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(Rad.xs),
-                child: FutureBuilder<Uint8List?>(
-                  future: f,
-                  builder: (context, snap) {
-                    if (snap.connectionState != ConnectionState.done) {
-                      return const ShimmerBox(radius: 0);
-                    }
-                    final b = snap.data;
-                    if (b == null) {
-                      return const Center(
-                          child:
-                              Icon(Icons.broken_image_outlined, color: kSub));
-                    }
-                    return Image.memory(b,
-                        fit: BoxFit.fitWidth, gaplessPlayback: true);
-                  },
-                ),
-              ),
+    return LayoutBuilder(builder: (context, box) {
+      final vw = box.maxWidth;
+      final px = (vw * dpr * _res).clamp(600, 2600).toInt();
+      return Listener(
+        onPointerDown: _down,
+        onPointerMove: _move,
+        onPointerUp: _up,
+        onPointerCancel: _up,
+        behavior: HitTestBehavior.opaque,
+        child: SingleChildScrollView(
+          controller: _h,
+          scrollDirection: Axis.horizontal,
+          physics: zoomedIn && !_pinching
+              ? const ClampingScrollPhysics()
+              : const NeverScrollableScrollPhysics(),
+          child: SizedBox(
+            width: vw * _zoom,
+            height: box.maxHeight,
+            child: ListView.builder(
+              controller: _v,
+              physics: _pinching
+                  ? const NeverScrollableScrollPhysics()
+                  : const ClampingScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(Sp.x12, top, Sp.x12, 120),
+              itemCount: d.pages,
+              itemBuilder: (context, i) {
+                final f = _pages.putIfAbsent(
+                    i,
+                    () => Native.pdfPage(d.handle, i, px)
+                        .catchError((Object _) => null));
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: Sp.x12),
+                  child: AspectRatio(
+                    aspectRatio: 1 / aspect,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(Rad.xs),
+                          boxShadow: Elev.low),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(Rad.xs),
+                        child: FutureBuilder<Uint8List?>(
+                          future: f,
+                          builder: (context, snap) {
+                            if (snap.connectionState != ConnectionState.done) {
+                              return const ShimmerBox(radius: 0);
+                            }
+                            final b = snap.data;
+                            if (b == null) {
+                              return const Center(
+                                  child: Icon(Icons.broken_image_outlined,
+                                      color: kSub));
+                            }
+                            return Image.memory(b,
+                                fit: BoxFit.fitWidth, gaplessPlayback: true);
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
-        );
-      },
-    );
+        ),
+      );
+    });
   }
 }

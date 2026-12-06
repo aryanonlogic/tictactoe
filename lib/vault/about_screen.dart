@@ -8,7 +8,7 @@ import '../ui.dart';
 import 'widgets.dart';
 
 /// Used until the platform reports the installed version (kept equal to pubspec.yaml by a test).
-const String kFallbackVersion = '1.1.0';
+const String kFallbackVersion = '1.2.0';
 
 /// Cinematic About page: the hold target, big light type, credits.
 class AboutScreen extends StatefulWidget {
