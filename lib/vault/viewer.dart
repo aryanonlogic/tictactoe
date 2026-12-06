@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show Factory, visibleForTesting;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -21,6 +23,12 @@ class ViewerScreen extends StatefulWidget {
   final List<VaultItem> items;
   final int index;
 
+  /// Tests only: replaces the native video surface. Receives the swipe recognizers the real
+  /// platform view uses, so the same drag logic is exercised without a platform view.
+  @visibleForTesting
+  static Widget Function(BuildContext context, String id,
+      Set<Factory<OneSequenceGestureRecognizer>> gestures)? debugVideoBuilder;
+
   @override
   State<ViewerScreen> createState() => _ViewerScreenState();
 }
@@ -32,6 +40,13 @@ class _ViewerScreenState extends State<ViewerScreen> {
   late final PageController _page = PageController(initialPage: _i);
   bool _chrome = true;
   bool _zoomed = false;
+
+  /// False from the moment the page changes until the pager has fully settled: the new page's
+  /// player / PDF is only started when this is true, and the old one is stopped immediately.
+  bool _ready = true;
+  bool _manual =
+      false; // a swipe driven by us (zoomed photo edge, native video)
+  int _dragBase = 0;
 
   VaultItem? get _cur => _items.isEmpty ? null : _items[_i];
 
@@ -73,14 +88,63 @@ class _ViewerScreenState extends State<ViewerScreen> {
     _page.animateToPage(to, duration: Mo.base, curve: Mo.out);
   }
 
+  /// Finger-following drag used where the PageView's own recognizer cannot win (native video,
+  /// photo zoomed to its edge). A child only announces the start; the viewer then follows the
+  /// pointer itself, so the drag survives the child being disposed mid-swipe (the old video
+  /// player is torn down the moment the page changes). Past the first/last file it stretches
+  /// elastically.
+  VelocityTracker _vt = VelocityTracker.withKind(PointerDeviceKind.touch);
+
+  void _dragStart() {
+    if (_manual || !_page.hasClients) return;
+    _manual = true;
+    _dragBase = _i;
+    _vt = VelocityTracker.withKind(PointerDeviceKind.touch);
+  }
+
+  void _drag(double dx) {
+    if (!_page.hasClients) return;
+    final pos = _page.position;
+    final w = pos.viewportDimension;
+    var next = pos.pixels - dx;
+    if (next < pos.minScrollExtent ||
+        next > pos.maxScrollExtent ||
+        pos.pixels < pos.minScrollExtent ||
+        pos.pixels > pos.maxScrollExtent) {
+      next = pos.pixels - dx * 0.35;
+    }
+    pos.jumpTo(next.clamp(
+        pos.minScrollExtent - w * 0.2, pos.maxScrollExtent + w * 0.2));
+  }
+
+  void _dragEnd(double vx) {
+    if (!_manual) return;
+    _manual = false;
+    if (!_page.hasClients) return;
+    final w = _page.position.viewportDimension;
+    final frac = _page.position.pixels / w - _dragBase;
+    var target = _dragBase;
+    if (vx < -700 || (vx > -700 && vx < 700 && frac > 0.2)) target++;
+    if (vx > 700 || (vx > -700 && vx < 700 && frac < -0.2)) target--;
+    target = target.clamp(0, _items.length - 1);
+    _page
+        .animateToPage(target, duration: Mo.base, curve: Mo.out)
+        .whenComplete(() {
+      if (mounted && !_ready) setState(() => _ready = true);
+    });
+  }
+
   void _removeCurrent() {
     if (_items.length <= 1) {
       Navigator.of(context).pop();
       return;
     }
+    _manual = false;
     setState(() {
       _items = List<VaultItem>.of(_items)..removeAt(_i);
       if (_i >= _items.length) _i = _items.length - 1;
+      _zoomed = false;
+      _ready = true;
     });
     _page.jumpToPage(_i);
     _preload(_i);
@@ -89,8 +153,24 @@ class _ViewerScreenState extends State<ViewerScreen> {
   Future<void> _action(Future<bool> Function() f) async {
     final it = _cur;
     if (it == null) return;
+    final folder = it.folder;
     final ok = await f();
-    if (ok && mounted && session.vault.byId(it.id) == null) _removeCurrent();
+    if (!ok || !mounted) return;
+    // deleted, restored to the gallery, or moved to another folder: it no longer belongs to this list
+    final now = session.vault.byId(it.id);
+    if (now == null || now.folder != folder) {
+      final at = _items.indexWhere((e) => e.id == it.id);
+      if (at < 0) return;
+      if (at != _i) {
+        setState(() {
+          _items = List<VaultItem>.of(_items)..removeAt(at);
+          if (at < _i) _i--;
+        });
+        if (_page.hasClients) _page.jumpToPage(_i);
+        return;
+      }
+      _removeCurrent();
+    }
   }
 
   @override
@@ -107,24 +187,51 @@ class _ViewerScreenState extends State<ViewerScreen> {
         backgroundColor: dark ? Colors.black : Colors.transparent,
         body: Stack(
           children: [
-            PageView.builder(
-              controller: _page,
-              physics: _zoomed
-                  ? const NeverScrollableScrollPhysics()
-                  : const PageScrollPhysics(),
-              itemCount: _items.length,
-              onPageChanged: (i) {
-                setState(() => _i = i);
-                _preload(i);
+            Listener(
+              onPointerMove: (e) {
+                if (!_manual) return;
+                _vt.addPosition(e.timeStamp, e.position);
+                _drag(e.delta.dx);
               },
-              itemBuilder: (context, i) => _ViewerPage(
-                key: ValueKey(_items[i].id),
-                item: _items[i],
-                active: i == _i,
-                onTap: () => setState(() => _chrome = !_chrome),
-                onZoom: (z) {
-                  if (z != _zoomed) setState(() => _zoomed = z);
+              onPointerUp: (e) {
+                if (!_manual) return;
+                _vt.addPosition(e.timeStamp, e.position);
+                _dragEnd(_vt.getVelocity().pixelsPerSecond.dx);
+              },
+              onPointerCancel: (_) => _dragEnd(0),
+              child: NotificationListener<ScrollEndNotification>(
+                onNotification: (n) {
+                  if (n.depth == 0 && !_manual && !_ready) {
+                    setState(() => _ready = true);
+                  }
+                  return false;
                 },
+                child: PageView.builder(
+                  controller: _page,
+                  physics: _zoomed
+                      ? const NeverScrollableScrollPhysics()
+                      : const PageScrollPhysics(
+                          parent: BouncingScrollPhysics()),
+                  itemCount: _items.length,
+                  onPageChanged: (i) {
+                    setState(() {
+                      _i = i;
+                      _zoomed = false;
+                      _ready = false;
+                    });
+                    _preload(i);
+                  },
+                  itemBuilder: (context, i) => _ViewerPage(
+                    key: ValueKey(_items[i].id),
+                    item: _items[i],
+                    active: i == _i && _ready,
+                    onTap: () => setState(() => _chrome = !_chrome),
+                    onZoom: (z) {
+                      if (i == _i && z != _zoomed) setState(() => _zoomed = z);
+                    },
+                    onDragStart: _dragStart,
+                  ),
+                ),
               ),
             ),
             // top bar
@@ -274,20 +381,23 @@ class _ViewerPage extends StatelessWidget {
       required this.item,
       required this.active,
       required this.onTap,
-      required this.onZoom});
+      required this.onZoom,
+      required this.onDragStart});
 
   final VaultItem item;
   final bool active;
   final VoidCallback onTap;
   final ValueChanged<bool> onZoom;
+  final VoidCallback onDragStart;
 
   @override
   Widget build(BuildContext context) {
     switch (item.kind) {
       case FileKind.image:
-        return _PhotoPage(item: item, onTap: onTap, onZoom: onZoom);
+        return _PhotoPage(
+            item: item, onTap: onTap, onZoom: onZoom, onDragStart: onDragStart);
       case FileKind.video:
-        return _VideoPage(item: item, active: active, onTap: onTap);
+        return _VideoPage(item: item, active: active, onDragStart: onDragStart);
       case FileKind.pdf:
         return _PdfPage(item: item, active: active);
       case FileKind.other:
@@ -298,10 +408,14 @@ class _ViewerPage extends StatelessWidget {
 
 class _PhotoPage extends StatefulWidget {
   const _PhotoPage(
-      {required this.item, required this.onTap, required this.onZoom});
+      {required this.item,
+      required this.onTap,
+      required this.onZoom,
+      required this.onDragStart});
   final VaultItem item;
   final VoidCallback onTap;
   final ValueChanged<bool> onZoom;
+  final VoidCallback onDragStart;
 
   @override
   State<_PhotoPage> createState() => _PhotoPageState();
@@ -311,6 +425,33 @@ class _PhotoPageState extends State<_PhotoPage> {
   final TransformationController _tc = TransformationController();
   Future<Uint8List?>? _future;
   Uint8List? _thumb;
+  int _pointers = 0;
+  bool _edge = false;
+
+  /// One finger on a zoomed photo that is already at its left/right edge and pushes outward
+  /// hands the drag to the pager; anywhere else it pans the image.
+  void _move(PointerMoveEvent e) {
+    if (_pointers != 1) return;
+    final m = _tc.value;
+    final scale = m.getMaxScaleOnAxis();
+    if (!_edge) {
+      if (scale <= 1.02) return;
+      final dx = e.delta.dx;
+      if (dx == 0 || dx.abs() < e.delta.dy.abs()) return;
+      final w = (context.size ?? Size.zero).width;
+      final tx = m.storage[12];
+      final atLeft = tx >= -1;
+      final atRight = tx <= w - w * scale + 1;
+      if (!((dx > 0 && atLeft) || (dx < 0 && atRight))) return;
+      _edge = true;
+      widget.onDragStart();
+    }
+  }
+
+  void _up() {
+    if (_pointers > 0) _pointers--;
+    if (_pointers == 0) _edge = false;
+  }
 
   @override
   void initState() {
@@ -335,62 +476,69 @@ class _PhotoPageState extends State<_PhotoPage> {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.onTap,
-      onDoubleTap: () {
-        final zoomed = _tc.value.getMaxScaleOnAxis() > 1.01;
-        _tc.value =
-            zoomed ? Matrix4.identity() : Matrix4.diagonal3Values(2.5, 2.5, 1);
-      },
-      child: Center(
-        child: Hero(
-          tag: 'item-${widget.item.id}',
-          child: FutureBuilder<Uint8List?>(
-            future: _future,
-            builder: (context, snap) {
-              if (snap.connectionState != ConnectionState.done) {
-                // instant: show the grid thumbnail while the full image is decrypted
-                return Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    if (_thumb != null)
-                      Image.memory(_thumb!,
-                          fit: BoxFit.contain,
-                          width: double.infinity,
-                          height: double.infinity),
-                    const SizedBox(
-                        width: 28,
-                        height: 28,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white)),
-                  ],
+    return Listener(
+      onPointerDown: (_) => _pointers++,
+      onPointerMove: _move,
+      onPointerUp: (_) => _up(),
+      onPointerCancel: (_) => _up(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onDoubleTap: () {
+          final zoomed = _tc.value.getMaxScaleOnAxis() > 1.01;
+          _tc.value = zoomed
+              ? Matrix4.identity()
+              : Matrix4.diagonal3Values(2.5, 2.5, 1);
+        },
+        child: Center(
+          child: Hero(
+            tag: 'item-${widget.item.id}',
+            child: FutureBuilder<Uint8List?>(
+              future: _future,
+              builder: (context, snap) {
+                if (snap.connectionState != ConnectionState.done) {
+                  // instant: show the grid thumbnail while the full image is decrypted
+                  return Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      if (_thumb != null)
+                        Image.memory(_thumb!,
+                            fit: BoxFit.contain,
+                            width: double.infinity,
+                            height: double.infinity),
+                      const SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white)),
+                    ],
+                  );
+                }
+                final bytes = snap.data;
+                if (bytes == null) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.broken_image_outlined,
+                          color: Colors.white54, size: 48),
+                      const SizedBox(height: Sp.x12),
+                      Text('Can’t display this image',
+                          style: Ty.subhead.copyWith(color: Colors.white70)),
+                    ],
+                  );
+                }
+                return InteractiveViewer(
+                  transformationController: _tc,
+                  minScale: 1,
+                  maxScale: 6,
+                  child: Image.memory(bytes,
+                      fit: BoxFit.contain,
+                      gaplessPlayback: true,
+                      width: double.infinity,
+                      height: double.infinity),
                 );
-              }
-              final bytes = snap.data;
-              if (bytes == null) {
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.broken_image_outlined,
-                        color: Colors.white54, size: 48),
-                    const SizedBox(height: Sp.x12),
-                    Text('Can’t display this image',
-                        style: Ty.subhead.copyWith(color: Colors.white70)),
-                  ],
-                );
-              }
-              return InteractiveViewer(
-                transformationController: _tc,
-                minScale: 1,
-                maxScale: 6,
-                child: Image.memory(bytes,
-                    fit: BoxFit.contain,
-                    gaplessPlayback: true,
-                    width: double.infinity,
-                    height: double.infinity),
-              );
-            },
+              },
+            ),
           ),
         ),
       ),
@@ -400,17 +548,36 @@ class _PhotoPageState extends State<_PhotoPage> {
 
 class _VideoPage extends StatefulWidget {
   const _VideoPage(
-      {required this.item, required this.active, required this.onTap});
+      {required this.item, required this.active, required this.onDragStart});
   final VaultItem item;
   final bool active;
-  final VoidCallback onTap;
+  final VoidCallback onDragStart;
 
   @override
   State<_VideoPage> createState() => _VideoPageState();
 }
 
+/// Horizontal drag recognizer for the native player: it ignores the bottom strip so the player's
+/// own seek bar and buttons keep working, and claims every other horizontal drag for the pager.
+@visibleForTesting
+class ViewerSwipeRecognizer extends HorizontalDragGestureRecognizer {
+  ViewerSwipeRecognizer({required this.allow, required this.start}) {
+    onUpdate = (_) => start();
+  }
+  final bool Function(Offset globalPosition) allow;
+  final VoidCallback start;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      allow(event.position) && super.isPointerAllowed(event);
+}
+
+/// Height of the native controller strip (seek bar + transport) that must keep its own drags.
+const double kVideoControlsZone = 110;
+
 class _VideoPageState extends State<_VideoPage> {
   bool _started = false;
+  final GlobalKey _box = GlobalKey();
 
   @override
   void didUpdateWidget(covariant _VideoPage old) {
@@ -418,11 +585,25 @@ class _VideoPageState extends State<_VideoPage> {
     if (!widget.active) _started = false;
   }
 
+  bool _allow(Offset global) {
+    final ro = _box.currentContext?.findRenderObject();
+    if (ro is! RenderBox || !ro.hasSize) return true;
+    final local = ro.globalToLocal(global);
+    return local.dy < ro.size.height - kVideoControlsZone;
+  }
+
+  Set<Factory<OneSequenceGestureRecognizer>> get _gestures =>
+      <Factory<OneSequenceGestureRecognizer>>{
+        Factory<HorizontalDragGestureRecognizer>(() =>
+            ViewerSwipeRecognizer(allow: _allow, start: widget.onDragStart)),
+      };
+
   @override
   Widget build(BuildContext context) {
     final poster = ThumbCache.peek(widget.item.id);
     final show = widget.active && _started;
     return ColoredBox(
+      key: _box,
       color: Colors.black,
       child: Stack(
         fit: StackFit.expand,
@@ -431,10 +612,12 @@ class _VideoPageState extends State<_VideoPage> {
             Opacity(
                 opacity: 0.9, child: Image.memory(poster, fit: BoxFit.contain)),
           if (widget.active)
-            // The native player is created only for the page on screen; neighbours show their poster.
+            // The native player exists only for the settled page on screen; neighbours show their
+            // poster, and leaving the page disposes the player (stops audio, frees the codec).
             Positioned.fill(
                 child: _NativeVideo(
                     id: widget.item.id,
+                    gestures: _gestures,
                     onReady: () => setState(() => _started = true))),
           if (!show)
             const Center(
@@ -443,36 +626,17 @@ class _VideoPageState extends State<_VideoPage> {
                     height: 28,
                     child: CircularProgressIndicator(
                         strokeWidth: 2, color: Colors.white))),
-          // edge strips stay in Flutter so swiping between videos works over the native player
-          Positioned(
-              left: 0,
-              top: 120,
-              bottom: 160,
-              width: 40,
-              child: const _EdgeSwipe()),
-          Positioned(
-              right: 0,
-              top: 120,
-              bottom: 160,
-              width: 40,
-              child: const _EdgeSwipe()),
         ],
       ),
     );
   }
 }
 
-class _EdgeSwipe extends StatelessWidget {
-  const _EdgeSwipe();
-
-  @override
-  Widget build(BuildContext context) =>
-      const ColoredBox(color: Colors.transparent);
-}
-
 class _NativeVideo extends StatefulWidget {
-  const _NativeVideo({required this.id, required this.onReady});
+  const _NativeVideo(
+      {required this.id, required this.gestures, required this.onReady});
   final String id;
+  final Set<Factory<OneSequenceGestureRecognizer>> gestures;
   final VoidCallback onReady;
 
   @override
@@ -490,8 +654,11 @@ class _NativeVideoState extends State<_NativeVideo> {
 
   @override
   Widget build(BuildContext context) {
+    final override = ViewerScreen.debugVideoBuilder;
+    if (override != null) return override(context, widget.id, widget.gestures);
     return AndroidView(
       viewType: 'ttt/video',
+      gestureRecognizers: widget.gestures,
       creationParams: <String, dynamic>{'id': widget.id},
       creationParamsCodec: const StandardMessageCodec(),
     );

@@ -1,11 +1,15 @@
 // UI audit. Runs as part of `flutter test` (and tool/check.sh).
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show Factory;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tictactoe/app_state.dart';
 import 'package:tictactoe/game/game_screen.dart';
+import 'package:tictactoe/native.dart';
 import 'package:tictactoe/game/painters.dart';
 import 'package:tictactoe/splash.dart';
 import 'package:tictactoe/ui.dart';
@@ -23,6 +27,8 @@ import 'package:tictactoe/vault/widgets.dart';
 
 const MethodChannel _native = MethodChannel('com.lucenq.tictactoe/native');
 
+final Uint8List _png = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
 bool _resumable = false;
 bool _wrongPass = false;
 int _freeBytes = 100000000000;
@@ -106,6 +112,8 @@ void _mockChannels() {
           'count': 3,
           'times': <Object?>[1700000000000, 1700000100000, 1700000200000],
         };
+      case 'getPhoto':
+        return _png;
       case 'pdfOpen':
         return <String, Object?>{'handle': 1, 'pages': 2};
       case 'pdfSize':
@@ -285,6 +293,13 @@ void main() {
     'import': () => const ImportScreen(),
     'viewer-photo': () =>
         ViewerScreen(items: session.vault.items.take(3).toList(), index: 0),
+    'viewer-video': () {
+      ViewerScreen.debugVideoBuilder = (c, id, g) => const SizedBox.expand();
+      return ViewerScreen(items: <VaultItem>[
+        ...session.vault.itemsIn('videos'),
+        ...session.vault.items.take(2)
+      ], index: 0);
+    },
     'viewer-pdf': () =>
         ViewerScreen(items: session.vault.itemsIn('files'), index: 0),
     'viewer-file': () =>
@@ -787,6 +802,312 @@ void main() {
           reason: 'swipe goes to the next file');
     });
 
+    group('viewer swipe', () {
+      var created = 0, disposed = 0, live = 0;
+
+      VaultItem vid(int i) => VaultItem(
+          id: 'v$i'.padRight(32, 'e'),
+          name: 'Clip $i.mp4',
+          mime: 'video/mp4',
+          isVideo: true,
+          size: 1000 + i,
+          hash: 'vh$i',
+          added: 100 + i,
+          folder: 'videos',
+          durMs: 5000);
+
+      setUp(() {
+        created = disposed = live = 0;
+        PhotoCache.clear();
+        ViewerScreen.debugVideoBuilder = (c, id, g) => _Probe(
+              gestures: g,
+              onCreate: () {
+                created++;
+                live++;
+              },
+              onDispose: () {
+                disposed++;
+                live--;
+              },
+            );
+      });
+      tearDown(() => ViewerScreen.debugVideoBuilder = null);
+
+      Future<void> moveSteps(WidgetTester t, TestGesture g, double dx) async {
+        final n = (dx.abs() / 10).ceil();
+        for (var k = 0; k < n; k++) {
+          await g.moveBy(Offset(dx / n, 0));
+          await t.pump(const Duration(milliseconds: 16));
+        }
+      }
+
+      Future<void> settle(WidgetTester t) async {
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 700));
+        await t.pump(const Duration(milliseconds: 700));
+      }
+
+      double pixels(WidgetTester t) => t
+          .state<ScrollableState>(find
+              .descendant(
+                  of: find.byType(PageView), matching: find.byType(Scrollable))
+              .first)
+          .position
+          .pixels;
+
+      Future<void> open(WidgetTester t, List<VaultItem> items, int index,
+          {Size size = const Size(360, 740)}) async {
+        _size(t, size);
+        await t.pumpWidget(_app(ViewerScreen(items: items, index: index), 1));
+        await t.pump(const Duration(milliseconds: 500));
+      }
+
+      for (final size in const <Size>[
+        Size(320, 480),
+        Size(360, 740),
+        Size(480, 320),
+        Size(900, 280),
+        Size(1280, 720),
+      ]) {
+        testWidgets(
+            'swipe left/right moves between photos and keeps the counter and buttons in sync @ ${size.width.toInt()}x${size.height.toInt()}',
+            (tester) async {
+          await open(tester, session.vault.items.take(3).toList(), 0,
+              size: size);
+          final w = size.width;
+          await tester.fling(find.byType(PageView), Offset(-w * 0.8, 0), 2000);
+          await settle(tester);
+          expect(find.textContaining('2 of 3'), findsOneWidget);
+          expect(pixels(tester), closeTo(w, 0.5), reason: 'snapped to page');
+          await tester.fling(find.byType(PageView), Offset(-w * 0.8, 0), 2000);
+          await settle(tester);
+          expect(find.textContaining('3 of 3'), findsOneWidget);
+          await tester.fling(find.byType(PageView), Offset(w * 0.8, 0), 2000);
+          await settle(tester);
+          expect(find.textContaining('2 of 3'), findsOneWidget);
+          await tester.tap(find.byTooltip('Previous'));
+          await settle(tester);
+          expect(find.textContaining('1 of 3'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        });
+      }
+
+      testWidgets(
+          'first and last file: no wrap, no crash, the pager bounces and settles back',
+          (tester) async {
+        await open(tester, session.vault.items.take(3).toList(), 0);
+        // first file, swipe right
+        final g = await tester.startGesture(const Offset(180, 300));
+        await moveSteps(tester, g, 80);
+        await moveSteps(tester, g, 40);
+        expect(pixels(tester), lessThan(0),
+            reason: 'rubber-band past the start');
+        expect(pixels(tester), greaterThan(-60), reason: 'gentle, not a jump');
+        await g.up();
+        await settle(tester);
+        expect(pixels(tester), 0);
+        expect(find.textContaining('1 of 3'), findsOneWidget);
+        await tester.fling(find.byType(PageView), const Offset(300, 0), 2500);
+        await settle(tester);
+        expect(find.textContaining('1 of 3'), findsOneWidget);
+        expect(find.byTooltip('Previous').hitTestable(), findsOneWidget);
+        // last file, swipe left
+        await tester.tap(find.byTooltip('Next'));
+        await settle(tester);
+        await tester.tap(find.byTooltip('Next'));
+        await settle(tester);
+        expect(find.textContaining('3 of 3'), findsOneWidget);
+        final max = pixels(tester);
+        final g2 = await tester.startGesture(const Offset(180, 300));
+        await moveSteps(tester, g2, -80);
+        await moveSteps(tester, g2, -40);
+        expect(pixels(tester), greaterThan(max));
+        await g2.up();
+        await settle(tester);
+        expect(pixels(tester), closeTo(max, 0.5));
+        await tester.fling(find.byType(PageView), const Offset(-300, 0), 2500);
+        await settle(tester);
+        expect(find.textContaining('3 of 3'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets(
+          'photo <-> video: old player is disposed as soon as the page changes, the new one starts only when settled, never two live',
+          (tester) async {
+        final items = <VaultItem>[
+          session.vault.items.first,
+          vid(1),
+          session.vault.items.skip(1).first,
+          vid(2),
+        ];
+        await open(tester, items, 0);
+        expect(live, 0);
+        // drag towards the video but stay on the photo's side of halfway: nothing created
+        final g = await tester.startGesture(const Offset(300, 300));
+        await moveSteps(tester, g, -100);
+        expect(created, 0);
+        // cross halfway while the finger is still down: page index changes, player must NOT start yet
+        await moveSteps(tester, g, -120);
+        expect(find.textContaining('2 of 4'), findsOneWidget);
+        expect(created, 0, reason: 'not started while the pager is moving');
+        await g.up();
+        await settle(tester);
+        expect(created, 1);
+        expect(live, 1, reason: 'started once settled');
+        // swiping away over the video itself (native view uses the same recognizer) disposes it at once
+        final g2 = await tester.startGesture(const Offset(300, 250));
+        await moveSteps(tester, g2, -100);
+        await moveSteps(tester, g2, -120);
+        expect(live, 0, reason: 'old player disposed on page change');
+        expect(disposed, 1);
+        await g2.up();
+        await settle(tester);
+        expect(find.textContaining('3 of 4'), findsOneWidget);
+        expect(live, 0);
+        // buttons: next lands on a video, back to the photo, never more than one player alive
+        await tester.tap(find.byTooltip('Next'));
+        await settle(tester);
+        expect(find.textContaining('4 of 4'), findsOneWidget);
+        expect(live, 1);
+        await tester.tap(find.byTooltip('Previous'));
+        await settle(tester);
+        expect(live, 0);
+        expect(created - disposed, live);
+        // leaving the viewer disposes the player too
+        await tester.tap(find.byTooltip('Previous'));
+        await settle(tester);
+        expect(live, 1);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        expect(live, 0, reason: 'no player leaks after the viewer closes');
+      });
+
+      testWidgets(
+          'swiping over a playing video follows the finger and changes page (both directions, ends do not wrap)',
+          (tester) async {
+        final items = <VaultItem>[vid(1), vid(2), vid(3)];
+        await open(tester, items, 1);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(live, 1);
+        await tester.fling(
+            find.byKey(const ValueKey('probe')), const Offset(-300, 0), 2000);
+        await settle(tester);
+        expect(find.textContaining('3 of 3'), findsOneWidget);
+        expect(live, 1);
+        await tester.fling(
+            find.byKey(const ValueKey('probe')), const Offset(-300, 0), 2000);
+        await settle(tester);
+        expect(find.textContaining('3 of 3'), findsOneWidget,
+            reason: 'no wrap');
+        expect(pixels(tester), closeTo(2 * 360, 0.5));
+        await tester.fling(
+            find.byKey(const ValueKey('probe')), const Offset(300, 0), 2000);
+        await settle(tester);
+        expect(find.textContaining('2 of 3'), findsOneWidget);
+        expect(live, 1);
+        expect(created - disposed, live);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets(
+          'zoomed photo: pan moves the image, the swipe changes page only at the image edge; pinch zoom is untouched',
+          (tester) async {
+        await open(tester, session.vault.items.take(3).toList(), 1);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(InteractiveViewer), findsOneWidget);
+        // not zoomed: swipe works
+        await tester.fling(find.byType(PageView), const Offset(-300, 0), 2000);
+        await settle(tester);
+        expect(find.textContaining('3 of 3'), findsOneWidget);
+        await tester.fling(find.byType(PageView), const Offset(300, 0), 2000);
+        await settle(tester);
+        expect(find.textContaining('2 of 3'), findsOneWidget);
+        // zoom in with a double tap (image sits at its left edge)
+        await tester.tap(find.byType(InteractiveViewer));
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(find.byType(InteractiveViewer));
+        await tester.pump(const Duration(milliseconds: 400));
+        final iv =
+            tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+        expect(iv.transformationController!.value.getMaxScaleOnAxis(), 2.5);
+        // dragging left pans the image (not at the right edge yet): page does not change
+        await tester.drag(
+            find.byType(InteractiveViewer), const Offset(-150, 0));
+        await settle(tester);
+        expect(find.textContaining('2 of 3'), findsOneWidget);
+        expect(iv.transformationController!.value.storage[12], lessThan(-1),
+            reason: 'image panned');
+        // keep panning until the right edge, then the swipe goes to the next file
+        for (var k = 0;
+            k < 8 && find.textContaining('3 of 3').evaluate().isEmpty;
+            k++) {
+          await tester.drag(
+              find.byType(InteractiveViewer), const Offset(-150, 0));
+          await settle(tester);
+        }
+        expect(find.textContaining('3 of 3'), findsOneWidget,
+            reason: 'edge swipe changed page');
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets(
+          'zoomed photo at its left edge: swipe right goes to the previous file',
+          (tester) async {
+        await open(tester, session.vault.items.take(3).toList(), 1);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byType(InteractiveViewer));
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(find.byType(InteractiveViewer));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.drag(find.byType(InteractiveViewer), const Offset(200, 0));
+        await settle(tester);
+        expect(find.textContaining('1 of 3'), findsOneWidget);
+        expect(pixels(tester), closeTo(0, 0.5));
+        // the previous page starts un-zoomed and swipes normally
+        await tester.fling(find.byType(PageView), const Offset(-300, 0), 2000);
+        await settle(tester);
+        expect(find.textContaining('2 of 3'), findsOneWidget);
+      });
+
+      testWidgets(
+          'delete in the viewer keeps the index valid (last, middle, only file)',
+          (tester) async {
+        final all = session.vault.items.take(3).toList();
+        await open(tester, all, 2);
+        await tester.tap(find.byTooltip('Delete'));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('Delete').last);
+        await settle(tester);
+        expect(find.textContaining('2 of 2'), findsOneWidget);
+        // swipe still works after the removal
+        await tester.fling(find.byType(PageView), const Offset(300, 0), 2000);
+        await settle(tester);
+        expect(find.textContaining('1 of 2'), findsOneWidget);
+        await tester.tap(find.byTooltip('Delete'));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('Delete').last);
+        await settle(tester);
+        expect(find.textContaining('1 of 1'), findsOneWidget);
+        expect(find.byTooltip('Next').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets(
+          'moving a file out of the folder drops it from the viewer and keeps the index valid',
+          (tester) async {
+        final all = session.vault.items.take(3).toList();
+        await open(tester, all, 1, size: const Size(360, 1600));
+        await tester.tap(find.byTooltip('Move'));
+        await settle(tester);
+        await tester.tap(find.text('Videos').last);
+        await settle(tester);
+        await settle(tester);
+        expect(find.textContaining('of 2'), findsOneWidget);
+        expect(find.textContaining('2 of 2'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    });
+
     testWidgets(
         'viewer shows a clean no-preview page with Share for unknown file types',
         (tester) async {
@@ -1020,4 +1341,47 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+}
+
+/// Stand-in for the native video surface in tests: counts create/dispose and uses the same swipe
+/// recognizers the real platform view gets.
+class _Probe extends StatefulWidget {
+  const _Probe(
+      {required this.gestures,
+      required this.onCreate,
+      required this.onDispose});
+  final Set<Factory<OneSequenceGestureRecognizer>> gestures;
+  final VoidCallback onCreate;
+  final VoidCallback onDispose;
+
+  @override
+  State<_Probe> createState() => _ProbeState();
+}
+
+class _ProbeState extends State<_Probe> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onCreate();
+  }
+
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RawGestureDetector(
+        key: const ValueKey('probe'),
+        behavior: HitTestBehavior.opaque,
+        gestures: <Type, GestureRecognizerFactory>{
+          ViewerSwipeRecognizer:
+              GestureRecognizerFactoryWithHandlers<ViewerSwipeRecognizer>(
+            () => widget.gestures.first.constructor() as ViewerSwipeRecognizer,
+            (_) {},
+          ),
+        },
+        child: const SizedBox.expand(),
+      );
 }
